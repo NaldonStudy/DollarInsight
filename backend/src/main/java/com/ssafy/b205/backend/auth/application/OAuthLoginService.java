@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.auth.application;
+package com.ssafy.b205.backend.auth.application;
 
 import com.ssafy.b205.backend.user.adapter.web.dto.response.TokenPairResponse;
 import com.ssafy.b205.backend.user.domain.entity.ProviderType;

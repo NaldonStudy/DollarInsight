@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.auth.domain.session.repository;
+package com.ssafy.b205.backend.auth.domain.session.repository;
 
 import com.ssafy.b205.backend.auth.domain.session.entity.UserSession;
 import com.ssafy.b205.backend.user.domain.entity.User;

@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.common.adapter.web;
+package com.ssafy.b205.backend.common.adapter.web;
 
 import com.ssafy.b205.backend.infra.docs.DocRefs;
 import com.ssafy.b205.backend.infra.security.TokenProvider;

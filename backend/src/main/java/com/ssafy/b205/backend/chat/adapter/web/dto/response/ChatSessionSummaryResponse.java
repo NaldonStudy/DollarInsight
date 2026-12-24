@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.chat.adapter.web.dto.response;
+package com.ssafy.b205.backend.chat.adapter.web.dto.response;
 
 import com.ssafy.b205.backend.chat.domain.entity.ChatSession;
 import com.ssafy.b205.backend.chat.domain.entity.ChatTopicType;

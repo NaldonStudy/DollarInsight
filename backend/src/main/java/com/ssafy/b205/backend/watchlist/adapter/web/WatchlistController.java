@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.watchlist.adapter.web;
+package com.ssafy.b205.backend.watchlist.adapter.web;
 
 import com.ssafy.b205.backend.watchlist.adapter.web.dto.request.WatchlistAddRequest;
 import com.ssafy.b205.backend.watchlist.adapter.web.dto.response.WatchlistItemResponse;

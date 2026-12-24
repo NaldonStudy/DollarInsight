@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.companyanalysis.domain.repository;
+package com.ssafy.b205.backend.companyanalysis.domain.repository;
 
 import com.ssafy.b205.backend.companyanalysis.adapter.web.dto.response.AssetMasterResponse;
 import com.ssafy.b205.backend.companyanalysis.adapter.web.dto.response.AssetSearchResponse;

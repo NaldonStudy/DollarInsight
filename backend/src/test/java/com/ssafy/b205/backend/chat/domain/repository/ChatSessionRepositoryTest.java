@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.chat.domain.repository;
+package com.ssafy.b205.backend.chat.domain.repository;
 
 import com.ssafy.b205.backend.config.JpaConfig;
 import com.ssafy.b205.backend.chat.domain.entity.ChatSession;

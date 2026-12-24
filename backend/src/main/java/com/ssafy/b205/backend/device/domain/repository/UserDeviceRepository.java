@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.device.domain.repository;
+package com.ssafy.b205.backend.device.domain.repository;
 
 import com.ssafy.b205.backend.device.domain.entity.UserDevice;
 import com.ssafy.b205.backend.user.domain.entity.User;

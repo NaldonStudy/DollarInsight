@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.watchlist.adapter.web.dto.response;
+package com.ssafy.b205.backend.watchlist.adapter.web.dto.response;
 
 import com.ssafy.b205.backend.companyanalysis.domain.model.AssetType;
 import lombok.Getter;

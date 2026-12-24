@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.chat.domain.repository;
+package com.ssafy.b205.backend.chat.domain.repository;
 
 import com.ssafy.b205.backend.chat.domain.entity.ChatSession;
 import org.springframework.data.domain.Page;

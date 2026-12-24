@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.chat.domain.entity;
+package com.ssafy.b205.backend.chat.domain.entity;
 
 import com.ssafy.b205.backend.support.jpa.AuditableBase;
 import jakarta.persistence.*;

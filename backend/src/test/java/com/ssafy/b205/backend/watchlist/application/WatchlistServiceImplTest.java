@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.watchlist.application;
+package com.ssafy.b205.backend.watchlist.application;
 
 import com.ssafy.b205.backend.companyanalysis.domain.model.AssetType;
 import com.ssafy.b205.backend.companyanalysis.domain.repository.CompanyAnalysisQueryRepository;

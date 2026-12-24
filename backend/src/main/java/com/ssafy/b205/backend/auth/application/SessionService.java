@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.auth.application;
+package com.ssafy.b205.backend.auth.application;
 
 import com.ssafy.b205.backend.auth.adapter.web.dto.response.SessionResponse;
 
