@@ -253,7 +253,7 @@ class ChatServiceConnectionBoundaryTest {
 
         verify(msgRepo, times(1)).save(any());
         assertThat(updatedAt()).isEqualTo(OLD.toInstant());
-        assertThat(aiRequests).singleElement().asString().startsWith("/input ");
+        assertThat(aiRequests).as("500은 세션 재생성 대상이 아니다").singleElement().asString().startsWith("/input ");
     }
 
     @Test
@@ -261,6 +261,33 @@ class ChatServiceConnectionBoundaryTest {
     void appendTouchesUpdatedAt() {
         append("hi");
         assertThat(updatedAt()).isAfter(OLD.toInstant());
+    }
+
+    @Test
+    @DisplayName("/input이 404면 /start로 AI 세션을 다시 만들어 메시지를 전달한다")
+    void recreatesAiSessionWhenInputReturns404() {
+        aiBehavior = path -> path.equals("/input") ? new MockResponse().setResponseCode(404) : ok();
+
+        assertThat(append("다시").getMessageId()).isEqualTo("msg-1");
+
+        assertThat(aiRequests).hasSize(2);
+        assertThat(aiRequests.get(0)).startsWith("/input ");
+        assertThat(aiRequests.get(1)).startsWith("/start ")
+                .contains(sessionUuid.toString(), "\"다시\"", "Minji", "Taeo");
+        verify(msgRepo, times(1)).save(any());
+        assertThat(updatedAt()).isAfter(OLD.toInstant());
+    }
+
+    @Test
+    @DisplayName("다시 만드는 /start도 실패하면 더 시도하지 않고 오류를 돌려준다")
+    void recreatesOnlyOnce() {
+        aiBehavior = path -> new MockResponse().setResponseCode(404);
+
+        assertThatThrownBy(() -> append("다시")).isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("code", ErrorCode.INTERNAL_ERROR);
+
+        assertThat(aiRequests).extracting(r -> r.substring(0, r.indexOf(' '))).containsExactly("/input", "/start");
+        verify(msgRepo, times(1)).save(any());
     }
 
     /** /start로 만든 세션과 같은 UUID로 STOP이 한 번 갔는지 확인한다. */

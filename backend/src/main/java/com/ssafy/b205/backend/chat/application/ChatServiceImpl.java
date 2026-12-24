@@ -31,6 +31,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.bson.types.ObjectId;
 import reactor.core.Disposable;
@@ -181,14 +182,7 @@ public class ChatServiceImpl implements ChatService {
         if (userMsgCount <= 1) {
             startAiSession(sessionDbId, sessionUuid, content);
         } else {
-            try {
-                log.info("[ChatSvc-13] 사용자 입력 전달 (동기) sessionUuid={}", sessionUuid);
-                gateway.sendUserInput(sessionUuid.toString(), content);
-                log.info("[ChatSvc-14] 사용자 입력 전달 완료 sessionUuid={}", sessionUuid);
-            } catch (Exception e) {
-                log.error("[ChatSvc-E13] 사용자 입력 전달 실패 sessionUuid={}, error={}", sessionUuid, e.getMessage());
-                throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 입력 전달 실패: " + e.getMessage());
-            }
+            sendInputOrRecreateSession(sessionDbId, sessionUuid, content);
         }
 
         writeTx().executeWithoutResult(status -> sessionRepo.touchUpdatedAt(sessionDbId, OffsetDateTime.now()));
@@ -211,6 +205,24 @@ public class ChatServiceImpl implements ChatService {
         } catch (Exception e) {
             log.error("[ChatSvc-E12] AI 세션 시작 실패 sessionUuid={}, error={}", sessionUuid, e.getMessage());
             throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 세션 시작 실패: " + e.getMessage());
+        }
+    }
+
+    /**
+     * 사용자 입력을 전달한다(동기). AI 세션은 AI 서비스 메모리에만 있어 재시작하면 사라지고 /input이 404를 준다.
+     * 이때만 /start로 한 번 다시 만든다. 새 AI 세션에는 이전 대화가 없다.
+     */
+    private void sendInputOrRecreateSession(int sessionDbId, UUID sessionUuid, String content) {
+        try {
+            log.info("[ChatSvc-13] 사용자 입력 전달 (동기) sessionUuid={}", sessionUuid);
+            gateway.sendUserInput(sessionUuid.toString(), content);
+            log.info("[ChatSvc-14] 사용자 입력 전달 완료 sessionUuid={}", sessionUuid);
+        } catch (WebClientResponseException.NotFound e) {
+            log.warn("[ChatSvc-W13] AI 세션이 없어 다시 시작 sessionUuid={}", sessionUuid);
+            startAiSession(sessionDbId, sessionUuid, content);
+        } catch (Exception e) {
+            log.error("[ChatSvc-E13] 사용자 입력 전달 실패 sessionUuid={}, error={}", sessionUuid, e.getMessage());
+            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 입력 전달 실패: " + e.getMessage());
         }
     }
 
