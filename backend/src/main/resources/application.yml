@@ -142,3 +142,5 @@ fastai:
   base-url: ${FASTAI_BASE_URL:http://localhost:8000}
   connect-timeout-ms: 3000
   read-timeout-ms: 600000 # 10분 (SSE 스트림 타임아웃)
+  call-timeout-ms: ${FASTAI_CALL_TIMEOUT_MS:20000} # /start, /input, /control 일반 호출 전체 제한 시간
+  ready-warn-after-ms: 10000 # 스트림 ready 이벤트가 이보다 늦으면 경고 로그

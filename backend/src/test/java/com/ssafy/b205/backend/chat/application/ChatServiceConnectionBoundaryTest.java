@@ -71,7 +71,8 @@ import static org.mockito.Mockito.when;
         "spring.datasource.hikari.connection-timeout=500",
         "spring.sql.init.schema-locations=classpath:connection-boundary-schema.sql",
         "fastai.connect-timeout-ms=1000",
-        "fastai.read-timeout-ms=600000"
+        "fastai.read-timeout-ms=600000",
+        "fastai.call-timeout-ms=3000"
 })
 @AutoConfigureTestDatabase(replace = AutoConfigureTestDatabase.Replace.NONE)
 @Transactional(propagation = Propagation.NOT_SUPPORTED) // 테스트 자체가 커넥션을 쥐지 않게 한다

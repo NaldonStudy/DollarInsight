@@ -8,6 +8,7 @@ import org.springframework.stereotype.Component;
 import org.springframework.web.reactive.function.client.WebClient;
 import reactor.core.publisher.Flux;
 
+import java.time.Duration;
 import java.util.List;
 import java.util.Map;
 
@@ -16,6 +17,7 @@ import java.util.Map;
 public class FastAiGateway {
 
     private final WebClient fastAiWebClient;
+    private final FastAiProperties props;
     private final ParameterizedTypeReference<ServerSentEvent<String>> sseType = new ParameterizedTypeReference<>() {};
 
     public MonoStartResponse start(String sessionId, String userInput, Integer paceMs, List<String> personas) {
@@ -31,6 +33,7 @@ public class FastAiGateway {
                 .bodyValue(body)
                 .retrieve()
                 .bodyToMono(MonoStartResponse.class)
+                .timeout(callTimeout())
                 .block();
     }
 
@@ -44,7 +47,9 @@ public class FastAiGateway {
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(body)
                 .retrieve()
-                .toBodilessEntity().block();
+                .toBodilessEntity()
+                .timeout(callTimeout())
+                .block();
     }
 
     public void control(String sessionId, String action, Integer paceMs) {
@@ -57,7 +62,9 @@ public class FastAiGateway {
                 .contentType(MediaType.APPLICATION_JSON)
                 .bodyValue(body)
                 .retrieve()
-                .toBodilessEntity().block();
+                .toBodilessEntity()
+                .timeout(callTimeout())
+                .block();
     }
 
     public Flux<ServerSentEvent<String>> stream(String sessionId) {
@@ -68,6 +75,11 @@ public class FastAiGateway {
                 .accept(MediaType.TEXT_EVENT_STREAM)
                 .retrieve()
                 .bodyToFlux(sseType);
+    }
+
+    /** 일반 호출 전체(연결부터 본문까지)의 제한 시간. 스트림에는 적용하지 않는다. */
+    private Duration callTimeout() {
+        return Duration.ofMillis(props.getCallTimeoutMs());
     }
 
     // 최소 응답 DTO
