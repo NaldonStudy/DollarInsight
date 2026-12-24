@@ -1,6 +1,7 @@
 package com.ssafy.b205.backend.infra.mongo.chat;
 
 import org.bson.types.ObjectId;
+import org.junit.jupiter.api.Disabled;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -13,6 +14,7 @@ import java.util.UUID;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+@Disabled("실제 MongoDB가 필요하다. 내장 MongoDB는 Spring Boot 3용 자동 설정 의존성이 없고, 첫 실행 때 mongod 실행 파일을 내려받아야 한다")
 @DataMongoTest(properties = {
         "spring.mongodb.embedded.version=7.0.5"
 })

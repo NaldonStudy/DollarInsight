@@ -34,6 +34,7 @@ import org.springframework.data.domain.PageImpl;
 import org.springframework.data.domain.PageRequest;
 import org.springframework.test.util.ReflectionTestUtils;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.web.servlet.mvc.method.annotation.ResponseBodyEmitter;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import reactor.core.publisher.Flux;
 
@@ -44,8 +45,10 @@ import java.time.LocalDateTime;
 import java.time.OffsetDateTime;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.stream.Collectors;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -85,7 +88,7 @@ class ChatServiceImplTest {
         when(personaRepo.findEnabledByUserId(user.getId())).thenReturn(List.of(persona));
         ChatSession session = newChatSession(user);
         when(sessionRepo.save(any(ChatSession.class))).thenReturn(session);
-        doNothing().when(gateway).start(anyString(), anyString(), anyInt(), anyList());
+        when(gateway.start(anyString(), anyString(), anyInt(), anyList())).thenReturn(new FastAiGateway.MonoStartResponse());
 
         CreateSessionRequest req = new CreateSessionRequest();
         ReflectionTestUtils.setField(req, "topicType", ChatTopicType.CUSTOM);
@@ -314,15 +317,27 @@ class ChatServiceImplTest {
     }
 
     private static String eventId(Object event) {
-        return (String) ReflectionTestUtils.invokeMethod(event, "getId");
+        return field(event, "id");
     }
 
     private static String eventName(Object event) {
-        return (String) ReflectionTestUtils.invokeMethod(event, "getName");
+        return field(event, "event");
     }
 
     private static Object eventData(Object event) {
-        return ReflectionTestUtils.invokeMethod(event, "getData");
+        return field(event, "data");
+    }
+
+    /** SseEventBuilder.build()가 돌려주는 조각들을 이어 붙여 실제로 전송되는 SSE 텍스트에서 필드를 읽는다. */
+    private static String field(Object event, String name) {
+        String text = ((Set<?>) event).stream()
+                .map(part -> String.valueOf(((ResponseBodyEmitter.DataWithMediaType) part).getData()))
+                .collect(Collectors.joining());
+        return text.lines()
+                .filter(line -> line.startsWith(name + ":"))
+                .map(line -> line.substring(name.length() + 1))
+                .findFirst()
+                .orElse(null);
     }
 
     private static class CapturingEmitter extends SseEmitter {
