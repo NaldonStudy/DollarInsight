@@ -20,6 +20,9 @@ except ImportError:
 from chromadb import HttpClient
 from chromadb.config import Settings
 
+from prompts import AGENT_DATABASES
+from sql_guard import find_sql_problem, limit_rows
+
 # ============================================================================
 # 환경 변수
 # ============================================================================
@@ -77,6 +80,52 @@ GEMINI_BASE_URL = "https://gms.ssafy.io/gmsapi/generativelanguage.googleapis.com
 _postgres_conn = None
 _schema_cache = None
 
+# 테이블 간 관계 정의
+TABLE_RELATIONSHIPS = {
+    "stocks_financial_statements": {
+        "joins": ["stocks_master"],
+        "join_key": "ticker",
+        "description": "재무제표 데이터. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
+    },
+    "stocks_master": {
+        "joins": [],
+        "join_key": "ticker",
+        "description": "종목 마스터 정보 (PER, PBR, 시가총액 등 밸류에이션 지표 포함)",
+    },
+    "stock_price_daily": {
+        "joins": ["stocks_master"],
+        "join_key": "ticker",
+        "description": "일별 주가 데이터. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
+    },
+    "company_news": {
+        "joins": ["stocks_master"],
+        "join_key": "ticker",
+        "description": "종목 뉴스. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
+    },
+    "stock_metrics_daily": {
+        "joins": ["stocks_master"],
+        "join_key": "ticker",
+        "description": "일별 기술적 지표. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
+    },
+    "stocks_dividends": {
+        "joins": ["stocks_master"],
+        "join_key": "ticker",
+        "description": "배당 정보. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
+    },
+}
+
+# AI 서비스가 분석에 쓰는 테이블 전체. 모델이 만든 SQL은 이 테이블만 조회할 수 있다.
+# 에이전트별 목록으로 제한하면 프롬프트가 안내하는 JOIN까지 막히므로 합쳐서 쓴다.
+# 사용자와 채팅 같은 서비스 테이블을 막는 것이 목적이다.
+ANALYSIS_TABLES = (
+    {table for config in AGENT_DATABASES.values() for table in config["postgres_tables"]}
+    | set(TABLE_RELATIONSHIPS)
+    | {table for info in TABLE_RELATIONSHIPS.values() for table in info["joins"]}
+)
+
+# 모델이 만든 SQL이 오래 걸릴 때 끊는 시간
+STATEMENT_TIMEOUT_MS = 10000
+
 
 # ============================================================================
 # ChromaDB 연결 및 로드
@@ -116,15 +165,22 @@ def load_agent_collections(collection_names):
 
 
 def get_postgres_connection():
-    """PostgreSQL 연결 가져오기 (캐싱)"""
+    """PostgreSQL 읽기 전용 연결 가져오기 (캐싱)"""
     global _postgres_conn
     if (_postgres_conn is None) or getattr(_postgres_conn, "closed", 1):
         import psycopg2
 
-        _postgres_conn = psycopg2.connect(POSTGRES_CONN)
+        conn = psycopg2.connect(POSTGRES_CONN)
         # autocommit 모드로 설정하여 각 SQL이 독립적으로 실행되도록 함
         # 이렇게 하면 하나의 SQL 실패가 다른 SQL에 영향을 주지 않음
-        _postgres_conn.autocommit = True
+        # 이 서비스는 조회만 하므로 세션을 읽기 전용으로 두고 실행 시간을 제한함
+        try:
+            conn.set_session(readonly=True, autocommit=True)
+            conn.cursor().execute(f"SET statement_timeout = {STATEMENT_TIMEOUT_MS}")
+        except Exception:
+            conn.close()
+            raise
+        _postgres_conn = conn  # 설정이 모두 끝난 연결만 재사용
     return _postgres_conn
 
 
@@ -184,40 +240,6 @@ def get_table_schema_info(table_names):
     if not schema_cache:
         return ""
 
-    # 테이블 간 관계 정의
-    table_relationships = {
-        "stocks_financial_statements": {
-            "joins": ["stocks_master"],
-            "join_key": "ticker",
-            "description": "재무제표 데이터. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
-        },
-        "stocks_master": {
-            "joins": [],
-            "join_key": "ticker",
-            "description": "종목 마스터 정보 (PER, PBR, 시가총액 등 밸류에이션 지표 포함)",
-        },
-        "stock_price_daily": {
-            "joins": ["stocks_master"],
-            "join_key": "ticker",
-            "description": "일별 주가 데이터. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
-        },
-        "company_news": {
-            "joins": ["stocks_master"],
-            "join_key": "ticker",
-            "description": "종목 뉴스. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
-        },
-        "stock_metrics_daily": {
-            "joins": ["stocks_master"],
-            "join_key": "ticker",
-            "description": "일별 기술적 지표. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
-        },
-        "stocks_dividends": {
-            "joins": ["stocks_master"],
-            "join_key": "ticker",
-            "description": "배당 정보. stocks_master와 JOIN하여 종목 정보를 가져올 수 있음",
-        },
-    }
-
     schema_texts = []
     for table_name in table_names:
         if table_name not in schema_cache:
@@ -230,8 +252,8 @@ def get_table_schema_info(table_names):
         table_info = f"Table: {table_name}\nColumns: {col_info}\n"
 
         # 관계 정보 추가
-        if table_name in table_relationships:
-            rel = table_relationships[table_name]
+        if table_name in TABLE_RELATIONSHIPS:
+            rel = TABLE_RELATIONSHIPS[table_name]
             table_info += f"Description: {rel['description']}\n"
             if rel["joins"]:
                 table_info += f"Can JOIN with: {', '.join(rel['joins'])} ON {table_name}.{rel['join_key']} = {{joined_table}}.{rel['join_key']}\n"
@@ -404,12 +426,23 @@ JOIN pattern: Always JOIN on ticker column (e.g., sf.ticker = sm.ticker)""",
         # SQL 로그 출력 (디버깅용)
         print(f"[PostgreSQL 생성된 SQL] {sql}")
 
+        problem = find_sql_problem(sql, ANALYSIS_TABLES, schema_cache)
+        if problem:
+            print(f"[PostgreSQL 실행 안 함] {problem}")
+            return [], []
+
+        # 서버가 보내는 행 수를 제한한다
+        limited_sql = limit_rows(sql, top_k)
+        if limited_sql is None:
+            print("[PostgreSQL 실행 안 함] 행 수를 제한할 수 없는 문장")
+            return [], []
+
         # 4. SQL 실행
         conn = get_postgres_connection()
         cur = conn.cursor()
         try:
-            cur.execute(sql)
-            rows = cur.fetchall()
+            cur.execute(limited_sql)
+            rows = cur.fetchmany(top_k)
 
             # 컬럼명 가져오기
             column_names = (
