@@ -3,6 +3,8 @@
 에이전트별 프롬프트, 모델 설정, DB 설정 및 프롬프트 구성 로직
 """
 
+from relevance import is_document_about_question, is_row_for_question
+
 # ============================================================================
 # 에이전트 기본 설정
 # ============================================================================
@@ -329,16 +331,22 @@ def _is_relevant(result_text: str, user_keywords: set) -> bool:
 
 
 def _filter_search_results(
-    results: list, user_keywords: set, max_results: int = 2
+    results: list, user_keywords: set, matches, max_results: int = 2
 ) -> list:
     """
     검색 결과를 사용자 입력과 관련 있는 것만 필터링
+
+    matches: 키워드가 그대로 없는 결과를 한 번 더 확인하는 함수 (relevance 모듈)
     """
     if not results:
         return []
 
     # 관련 있는 결과만 필터링
-    relevant_results = [r for r in results if _is_relevant(str(r), user_keywords)]
+    relevant_results = [
+        r
+        for r in results
+        if _is_relevant(str(r), user_keywords) or matches(str(r))
+    ]
 
     # 관련 있는 결과가 없으면 빈 목록 반환 (해당 섹션 자체를 제거)
     if not relevant_results:
@@ -406,12 +414,17 @@ def build_search_prompt(
                     user_keywords = fallback_keywords
                     break
 
+    def is_about_question(document):
+        return is_document_about_question(document, user_input, user_keywords)
+
     rag_sections = []
 
     # 1. PostgreSQL 검색 결과 (필터링)
     if postgres_results:
         filtered_pg = _filter_search_results(
-            postgres_results, user_keywords, max_results=2
+            postgres_results,
+            user_keywords,
+            lambda row: is_row_for_question(row, user_input),
         )
         if filtered_pg:
             pg_text = "\n".join([f"  - {r}" for r in filtered_pg])
@@ -422,7 +435,7 @@ def build_search_prompt(
     # 2. BM25 키워드 검색 결과 (필터링)
     if bm25_results:
         filtered_bm25 = _filter_search_results(
-            bm25_results, user_keywords, max_results=2
+            bm25_results, user_keywords, is_about_question
         )
         if filtered_bm25:
             bm25_text = "\n".join(
@@ -438,7 +451,7 @@ def build_search_prompt(
     # 3. 벡터 의미 검색 결과 (필터링)
     if vector_results:
         filtered_vector = _filter_search_results(
-            vector_results, user_keywords, max_results=2
+            vector_results, user_keywords, is_about_question
         )
         if filtered_vector:
             vector_text = "\n".join(
