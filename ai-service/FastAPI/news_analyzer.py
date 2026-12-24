@@ -12,6 +12,7 @@ import openai
 
 from prompts import AGENT_DESCRIPTIONS, AGENT_DATABASES
 from database import (
+    MODEL_TIMEOUT_SECONDS,
     load_agent_collections,
     search_postgres,
 )
@@ -199,7 +200,11 @@ def analyze_news(title: str, content: str) -> Dict:
     if not OPENAI_API_KEY:
         raise ValueError("GMS_API_KEY가 설정되지 않았습니다.")
 
-    client = openai.OpenAI(api_key=OPENAI_API_KEY, base_url=GMS_BASE_URL)
+    client = openai.OpenAI(
+        api_key=OPENAI_API_KEY,
+        base_url=GMS_BASE_URL,
+        timeout=MODEL_TIMEOUT_SECONDS,
+    )
 
     # 상세 페르소나 설명
     detailed_personas = "\n\n".join(

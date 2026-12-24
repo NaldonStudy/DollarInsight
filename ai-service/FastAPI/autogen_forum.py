@@ -48,6 +48,7 @@ from autogen import ConversableAgent, UserProxyAgent
 from database import (
     OPENAI_API_KEY,
     GMS_BASE_URL,
+    MODEL_TIMEOUT_SECONDS,
     load_agent_collections,
     search_postgres,
 )
@@ -130,6 +131,7 @@ def get_llm_config(model_name, temperature):
         "config_list": [
             {"model": model_name, "api_key": OPENAI_API_KEY, "base_url": GMS_BASE_URL}
         ],
+        "timeout": MODEL_TIMEOUT_SECONDS,
     }
 
     # temperature를 지원하는 모델만 temperature 추가

@@ -119,6 +119,7 @@ def harness(monkeypatch, tmp_path):
     database = types.ModuleType("database")
     database.OPENAI_API_KEY = "test"
     database.GMS_BASE_URL = "http://127.0.0.1:9/v1"  # 가로채기가 빠져도 밖으로 나가지 않게
+    database.MODEL_TIMEOUT_SECONDS = 45  # 실제 값이나 SDK 기본값과 구분되는 값
     database.load_agent_collections = lambda names: list(names)
     database.search_postgres = h.search_postgres
 

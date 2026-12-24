@@ -13,7 +13,10 @@ import threading
 import time
 from types import SimpleNamespace
 
+import httpx
+import openai
 import pytest
+from fastapi import HTTPException
 
 from test_rag_context_delivery import QUESTION, harness  # noqa: F401 (fixture)
 
@@ -220,6 +223,13 @@ def test_concurrent_calls_leave_no_orphan_run(harness, other, live_runs):  # noq
     finally:
         sys.setswitchinterval(interval)
     assert results == {live_runs}
+
+
+def test_model_calls_have_a_time_limit(harness):  # noqa: F811
+    """끝난 토론의 스레드가 응답 없는 모델 호출에 오래 잡혀 있지 않게 한다"""
+    for agent in harness.main.Session(SESSION_ID, QUESTION).ai_agents.values():
+        (client,) = agent.client._clients
+        assert client._oai_client.timeout == 45  # harness가 넣은 공용 설정값
 
 
 # ===== 2. 이벤트 루프 =====
@@ -437,6 +447,30 @@ def test_analysis_does_not_block_the_event_loop(harness, monkeypatch, kind):  # 
         assert (response.summary, response.persona_analyses) == ("제목", {"minji": "의견"})
     else:
         assert (response.company_name, response.minji) == ("제목", "의견")
+
+
+@pytest.mark.parametrize("kind", ["news", "company"])
+def test_timed_out_analysis_returns_500_and_frees_its_slot(
+    harness, monkeypatch, kind  # noqa: F811
+):
+    request = httpx.Request("POST", "http://127.0.0.1:9/v1")
+    failures = [openai.APITimeoutError(request=request)]
+
+    def work():
+        if failures:
+            raise failures.pop()
+
+    calls = analysis_calls(harness.main, monkeypatch, work)
+
+    async def scenario():
+        with pytest.raises(HTTPException) as error:
+            await calls[kind]()
+        await asyncio.wait_for(calls[kind](), WAIT_SECONDS)  # 다음 분석은 실행된다
+        return error.value
+
+    error = run_async(scenario())
+    assert error.status_code == 500
+    assert "Request timed out." in error.detail
 
 
 def test_analyses_run_one_at_a_time_by_default(harness, monkeypatch):  # noqa: F811

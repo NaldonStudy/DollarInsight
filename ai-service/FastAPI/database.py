@@ -73,6 +73,9 @@ if not OPENAI_API_KEY:
 GMS_BASE_URL = "https://gms.ssafy.io/gmsapi/api.openai.com/v1"
 GEMINI_BASE_URL = "https://gms.ssafy.io/gmsapi/generativelanguage.googleapis.com/v1beta"
 
+# 모델 호출 한 번의 제한 시간. SDK 기본값은 600초이고, 재시도 2회는 별도다.
+MODEL_TIMEOUT_SECONDS = 60
+
 # ============================================================================
 # 전역 캐시
 # ============================================================================
@@ -338,7 +341,11 @@ def search_postgres(query, top_k=2, postgres_tables=None):
             return [], []
 
         # 3. LLM으로 SQL 생성
-        client_llm = OpenAI(api_key=OPENAI_API_KEY, base_url=GMS_BASE_URL)
+        client_llm = OpenAI(
+            api_key=OPENAI_API_KEY,
+            base_url=GMS_BASE_URL,
+            timeout=MODEL_TIMEOUT_SECONDS,
+        )
 
         sql_prompt = (
             f"Query: {query}\n\n"
