@@ -33,6 +33,7 @@ from autogen_forum import (
     user,
     ACTIVE_AGENTS,
 )
+from prompts import build_reply_messages
 
 # 뉴스 분석용
 from news_analyzer import analyze_news
@@ -318,21 +319,11 @@ def run_autogen_discussion(
 
                 speaker.chat_messages[user] = limited_messages
 
-                prompt_override = None
-                if hasattr(speaker, "prepare_prompt"):
-                    prompt_override = speaker.prepare_prompt(limited_messages)
-
-                generate_kwargs = {"messages": limited_messages, "sender": user}
-                if prompt_override:
-                    generate_kwargs["prompt"] = prompt_override
-
-                try:
-                    result = speaker.generate_reply(**generate_kwargs)
-                except TypeError:
-                    # 구버전 AutoGen 호환: prompt 인자를 지원하지 않는 경우
-                    result = speaker.generate_reply(
-                        messages=limited_messages, sender=user
-                    )
+                # 검색 결과는 이번 요청에만 붙이고 대화 기록에는 남기지 않는다
+                result = speaker.generate_reply(
+                    messages=build_reply_messages(speaker, limited_messages, messages),
+                    sender=user,
+                )
 
                 if isinstance(result, tuple):
                     final, reply = result

@@ -52,7 +52,7 @@ from database import (
     search_postgres,
 )
 from search import keyword_search_bm25, semantic_search_vector
-from prompts import create_all_agents
+from prompts import build_reply_messages, create_all_agents
 
 # ===== 유틸리티 함수 =====
 
@@ -236,7 +236,11 @@ def run():
                 )
 
             speaker.chat_messages[user] = limited_messages
-            result = speaker.generate_reply(messages=limited_messages, sender=user)
+            # 검색 결과는 이번 요청에만 붙이고 대화 기록에는 남기지 않는다
+            result = speaker.generate_reply(
+                messages=build_reply_messages(speaker, limited_messages, messages),
+                sender=user,
+            )
             reply = result[1] if isinstance(result, tuple) else result
 
             if reply:

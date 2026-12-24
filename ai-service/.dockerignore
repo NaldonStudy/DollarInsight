@@ -15,3 +15,5 @@ build/
 .idea/
 *.md
 AI_airflow/
+tests/
+pytest.ini
