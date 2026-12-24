@@ -17,6 +17,8 @@ import okhttp3.mockwebserver.Dispatcher;
 import okhttp3.mockwebserver.MockResponse;
 import okhttp3.mockwebserver.MockWebServer;
 import okhttp3.mockwebserver.RecordedRequest;
+import okhttp3.mockwebserver.SocketPolicy;
+import org.assertj.core.api.ThrowableAssert.ThrowingCallable;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -244,6 +246,22 @@ class ChatServiceConnectionBoundaryTest {
     }
 
     @Test
+    @DisplayName("오류 응답 문구에 AI 서비스 주소나 예외 클래스 이름이 없다")
+    void errorMessagesHideInternals() {
+        String address = "localhost:" + AI.getPort();
+        for (MockResponse failure : List.of(
+                new MockResponse().setResponseCode(500),
+                new MockResponse().setSocketPolicy(SocketPolicy.NO_RESPONSE))) { // 제한 시간 초과
+            aiBehavior = path -> failure.clone();
+            when(msgRepo.countBySessionUuidAndRole(any(), anyString())).thenReturn(2L);
+            assertFixedMessage(this::createSession, "AI 서비스 세션 생성 실패", address);
+            assertFixedMessage(() -> append("hi"), "AI 서비스 입력 전달 실패", address);
+            when(msgRepo.countBySessionUuidAndRole(any(), anyString())).thenReturn(1L);
+            assertFixedMessage(() -> append("hi"), "AI 서비스 세션 시작 실패", address);
+        }
+    }
+
+    @Test
     @DisplayName("메시지 전송 중 AI 호출이 실패하면 사용자 메시지는 남고 updated_at은 그대로다")
     void appendKeepsMessageButNotTouchWhenAiFails() {
         aiBehavior = path -> new MockResponse().setResponseCode(500);
@@ -288,6 +306,13 @@ class ChatServiceConnectionBoundaryTest {
 
         assertThat(aiRequests).extracting(r -> r.substring(0, r.indexOf(' '))).containsExactly("/input", "/start");
         verify(msgRepo, times(1)).save(any());
+    }
+
+    private static void assertFixedMessage(ThrowingCallable call, String expected, String address) {
+        assertThatThrownBy(call).isInstanceOf(AppException.class)
+                .hasFieldOrPropertyWithValue("code", ErrorCode.INTERNAL_ERROR)
+                .hasMessage(expected)
+                .message().doesNotContain("Exception", "http", address);
     }
 
     /** /start로 만든 세션과 같은 UUID로 STOP이 한 번 갔는지 확인한다. */

@@ -105,8 +105,8 @@ public class ChatServiceImpl implements ChatService {
             gateway.start(sessionUuid.toString(), "", 3000, personaCodes);
             log.info("[ChatSvc-02] AI 서비스 세션 생성 완료 sessionUuid={}", sessionUuid);
         } catch (Exception e) {
-            log.error("[ChatSvc-E11] AI 서비스 세션 생성 실패 sessionUuid={}, error={}", sessionUuid, e.getMessage());
-            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 세션 생성 실패: " + e.getMessage());
+            log.error("[ChatSvc-E11] AI 서비스 세션 생성 실패 sessionUuid={}", sessionUuid, e);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 세션 생성 실패");
         }
 
         final ChatSession session;
@@ -203,8 +203,8 @@ public class ChatServiceImpl implements ChatService {
             gateway.start(sessionUuid.toString(), content, 3000, personas);
             log.info("[ChatSvc-12] AI 세션 시작 완료 sessionUuid={}", sessionUuid);
         } catch (Exception e) {
-            log.error("[ChatSvc-E12] AI 세션 시작 실패 sessionUuid={}, error={}", sessionUuid, e.getMessage());
-            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 세션 시작 실패: " + e.getMessage());
+            log.error("[ChatSvc-E12] AI 세션 시작 실패 sessionUuid={}", sessionUuid, e);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 세션 시작 실패");
         }
     }
 
@@ -221,8 +221,8 @@ public class ChatServiceImpl implements ChatService {
             log.warn("[ChatSvc-W13] AI 세션이 없어 다시 시작 sessionUuid={}", sessionUuid);
             startAiSession(sessionDbId, sessionUuid, content);
         } catch (Exception e) {
-            log.error("[ChatSvc-E13] 사용자 입력 전달 실패 sessionUuid={}, error={}", sessionUuid, e.getMessage());
-            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 입력 전달 실패: " + e.getMessage());
+            log.error("[ChatSvc-E13] 사용자 입력 전달 실패 sessionUuid={}", sessionUuid, e);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 입력 전달 실패");
         }
     }
 
