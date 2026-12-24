@@ -664,9 +664,10 @@ async def sse_generator(request: Request, session_id: str):
 
         # AI 응답 확인
         try:
+            # 이벤트 루프를 막지 않도록 기다리지 않고 꺼내고, 비어 있으면 아래에서 잠시 쉰다
             if s.run is None:
                 raise queue.Empty
-            result = s.run.ai_response_queue.get(timeout=1.0)
+            result = s.run.ai_response_queue.get_nowait()
 
             if result and isinstance(result, dict):
                 payload = {
@@ -744,6 +745,19 @@ async def list_sessions():
 
 # ===== 뉴스 분석 엔드포인트 =====
 
+# 동시에 실행할 분석 수 (뉴스와 기업 분석 합계). 분석마다 임베딩 모델과 DB 연결을 함께 쓰고
+# LLM을 부르므로 기본은 하나씩 실행한다. 나머지는 이벤트 루프를 막지 않고 차례를 기다린다.
+ANALYSIS_SLOTS = asyncio.Semaphore(
+    max(1, int(os.getenv("ANALYSIS_MAX_CONCURRENCY", "1")))
+)
+
+
+async def run_analysis(function, *args):
+    """동기 LLM/DB 호출이므로 이벤트 루프 밖의 스레드에서 실행한다"""
+    async with ANALYSIS_SLOTS:
+        return await asyncio.to_thread(function, *args)
+
+
 class NewsAnalysisRequest(BaseModel):
     """뉴스 분석 요청 모델"""
 
@@ -787,7 +801,7 @@ async def analyze_news_endpoint(request: NewsAnalysisRequest):
     - 영향 미칠 기업 목록
     """
     try:
-        result = analyze_news(request.title, request.content)
+        result = await run_analysis(analyze_news, request.title, request.content)
         # persona_analyses의 키를 한글에서 영문으로 변환
         english_persona_analyses = {
             to_english_name(k): v for k, v in result["persona_analyses"].items()
@@ -810,7 +824,9 @@ async def analyze_company_endpoint(request: CompanyAnalysisRequest):
     - 페르소나별로 한마디씩 투자 의견 생성 (heuyeol, deoksu, jiyul, teo, minji)
     """
     try:
-        result = analyze_company(request.company_name, request.company_info or "")
+        result = await run_analysis(
+            analyze_company, request.company_name, request.company_info or ""
+        )
         return CompanyAnalysisResponse(
             company_name=result["company_name"],
             heuyeol=result.get("heuyeol", "heuyeol 분석 생성 실패"),

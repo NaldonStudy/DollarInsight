@@ -5,11 +5,13 @@
 """
 
 import asyncio
+import importlib
 import json
 import queue
 import sys
 import threading
 import time
+from types import SimpleNamespace
 
 import pytest
 
@@ -222,6 +224,9 @@ def test_concurrent_calls_leave_no_orphan_run(harness, other, live_runs):  # noq
 
 # ===== 2. 이벤트 루프 =====
 
+IDLE_STREAMS = 5
+IDLE_SECONDS = 2
+
 
 class FakeRequest:
     async def is_disconnected(self):
@@ -300,6 +305,35 @@ class RecordingQueue(queue.Queue):
         return super().get(block=False)
 
 
+def test_idle_streams_poll_without_blocking_the_event_loop(harness):  # noqa: F811
+    main = harness.main
+    queues = []
+
+    async def read_stream(session_id):
+        async for _ in main.sse_generator(FakeRequest(), session_id):
+            pass
+
+    async def scenario():
+        for i in range(IDLE_STREAMS):
+            session = main.Session(f"idle-{i}", QUESTION)
+            main.SESSIONS[session.session_id] = session
+            queues.append(RecordingQueue())
+            session.start_run().ai_response_queue = queues[-1]
+        streams = [
+            asyncio.create_task(read_stream(session_id)) for session_id in main.SESSIONS
+        ]
+        await asyncio.sleep(IDLE_SECONDS)
+        for stream in streams:
+            stream.cancel()
+        await asyncio.gather(*streams, return_exceptions=True)
+
+    run_async(scenario(), VirtualTimeLoop)
+    assert [q.blocking_calls for q in queues] == [0] * IDLE_STREAMS
+    # 0.1초에 한 번꼴. 너무 잦으면 CPU를 계속 쓰고, 너무 뜸하면 발언이 늦게 전달된다.
+    checks_per_second = [q.checks / IDLE_SECONDS for q in queues]
+    assert all(5 <= checks <= 20 for checks in checks_per_second), checks_per_second
+
+
 def message(content):
     return {"speaker": "minji", "content": content, "turn": 1}
 
@@ -351,3 +385,160 @@ def test_cleanup_closes_the_open_stream(harness):  # noqa: F811
 
     frames = run_async(scenario(), VirtualTimeLoop)
     assert frames[-1] == "id: 0\nevent: close\ndata: {}\n\n"
+
+
+def analysis_calls(main, monkeypatch, work):
+    """분석 함수를 work로 바꾸고, 두 분석 엔드포인트를 부르는 함수를 돌려준다"""
+
+    def fake_news(title, content):
+        work()
+        return {"summary": title, "persona_analyses": {"민지": "의견"}, "companies": []}
+
+    def fake_company(name, info):
+        work()
+        return {"company_name": name, "minji": "의견", "analyzed_at": "now"}
+
+    monkeypatch.setattr(main, "analyze_news", fake_news)
+    monkeypatch.setattr(main, "analyze_company", fake_company)
+    return {
+        "news": lambda: main.analyze_news_endpoint(
+            main.NewsAnalysisRequest(title="제목", content="본문")
+        ),
+        "company": lambda: main.analyze_company_endpoint(
+            main.CompanyAnalysisRequest(company_name="제목")
+        ),
+    }
+
+
+@pytest.mark.parametrize("kind", ["news", "company"])
+def test_analysis_does_not_block_the_event_loop(harness, monkeypatch, kind):  # noqa: F811
+    """루프가 계속 돌아야만 끝나는 분석으로 확인한다"""
+    started, released = threading.Event(), threading.Event()
+    seen = {}
+
+    def work():
+        seen["thread"] = threading.current_thread()
+        started.set()
+        seen["released"] = released.wait(WAIT_SECONDS)
+
+    calls = analysis_calls(harness.main, monkeypatch, work)
+
+    async def scenario():
+        task = asyncio.create_task(calls[kind]())
+        while not started.is_set():
+            await asyncio.sleep(0.001)
+        released.set()  # 분석이 루프를 막고 있으면 여기까지 오지 못한다
+        return await task
+
+    response = run_async(scenario())
+    assert seen["thread"] is not threading.current_thread()
+    assert seen["released"]
+    if kind == "news":
+        assert (response.summary, response.persona_analyses) == ("제목", {"minji": "의견"})
+    else:
+        assert (response.company_name, response.minji) == ("제목", "의견")
+
+
+def test_analyses_run_one_at_a_time_by_default(harness, monkeypatch):  # noqa: F811
+    lock = threading.Lock()
+    running, peak = 0, 0
+
+    def work():
+        nonlocal running, peak
+        with lock:
+            running += 1
+            peak = max(peak, running)
+        time.sleep(0.05)
+        with lock:
+            running -= 1
+
+    calls = analysis_calls(harness.main, monkeypatch, work)
+
+    async def scenario():
+        # 두 엔드포인트가 한도를 함께 쓴다
+        return await asyncio.gather(*(call() for call in [*calls.values()] * 2))
+
+    assert len(run_async(scenario())) == 4
+    assert peak == 1
+
+
+def test_event_loop_runs_while_an_analysis_waits_its_turn(harness, monkeypatch):  # noqa: F811
+    started, released = threading.Event(), threading.Event()
+    finished = []
+
+    def work():
+        started.set()
+        finished.append(released.wait(WAIT_SECONDS))
+
+    calls = analysis_calls(harness.main, monkeypatch, work)
+
+    async def scenario():
+        first = asyncio.create_task(calls["news"]())
+        while not started.is_set():
+            await asyncio.sleep(0.001)
+        second = asyncio.create_task(calls["company"]())
+        for _ in range(10):  # 두 번째가 차례를 기다리는 동안에도 루프는 돈다
+            await asyncio.sleep(0.001)
+        assert finished == []
+        released.set()
+        await asyncio.gather(first, second)
+
+    run_async(scenario())
+    assert finished == [True, True]
+
+
+@pytest.mark.parametrize("setting, limit", [("2", 2), ("0", 1)])
+def test_analysis_limit_is_configurable(harness, monkeypatch, setting, limit):  # noqa: F811
+    monkeypatch.setenv("ANALYSIS_MAX_CONCURRENCY", setting)
+    main = importlib.reload(harness.main)
+    together = threading.Barrier(limit)  # 한도만큼 동시에 돌아야 모두 통과한다
+    calls = analysis_calls(main, monkeypatch, lambda: together.wait(WAIT_SECONDS))
+
+    async def scenario():
+        return await asyncio.gather(*(calls["news"]() for _ in range(limit)))
+
+    responses = run_async(asyncio.wait_for(scenario(), WAIT_SECONDS))
+    assert len(responses) == limit
+
+
+def test_stream_format_is_unchanged(service):
+    async def read_frames(count):
+        frames = []
+        async for frame in service.main.sse_generator(FakeRequest(), SESSION_ID):
+            frames.append(frame)
+            if len(frames) == count:
+                return frames
+
+    service.start(QUESTION)
+    retry, ready, *messages = run_async(
+        asyncio.wait_for(read_frames(2 + AUTO_TURNS), WAIT_SECONDS)
+    )
+
+    assert retry == "retry: 2000\n\n"
+    assert ready == (
+        "id: 0\nevent: ready\n"
+        f'data: {{"session_id": "{SESSION_ID}", "status": "ready"}}\n\n'
+    )
+    for i, frame in enumerate(messages):
+        head, data = frame.split("data: ")
+        assert head == f"id: {i}\nevent: message\n"
+        assert data.endswith("\n\n")
+        payload = json.loads(data)
+        assert list(payload) == ["session_id", "speaker", "content", "turn", "ts_ms"]
+        assert (payload["content"], payload["turn"]) == (f"발언 {i + 1}", i + 1)
+
+
+def test_heartbeat_is_sent_while_idle(harness, monkeypatch):  # noqa: F811
+    main = harness.main
+    main.SESSIONS[SESSION_ID] = main.Session(SESSION_ID, QUESTION)
+    clock = iter(range(0, 10**6, 30))  # 시각을 물을 때마다 30초가 지난 것으로 본다
+    monkeypatch.setattr(main, "time", SimpleNamespace(time=lambda: next(clock)))
+
+    async def third_frame():
+        frames = []
+        async for frame in main.sse_generator(FakeRequest(), SESSION_ID):
+            frames.append(frame)
+            if len(frames) == 3:
+                return frame
+
+    assert run_async(asyncio.wait_for(third_frame(), WAIT_SECONDS)) == ":\n\n"
