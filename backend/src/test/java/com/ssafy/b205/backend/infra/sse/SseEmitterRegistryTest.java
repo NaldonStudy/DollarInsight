@@ -26,13 +26,31 @@ class SseEmitterRegistryTest {
         SseEmitter emitter = registry.create(sessionId, deviceId, null);
         assertThat(registry.get(sessionId, deviceId)).isSameAs(emitter);
 
-        // onCompletion은 서블릿 컨테이너가 비동기 요청을 끝낼 때 불린다. 컨트롤러가 돌려준 상황을 만들어 끝까지 진행한다.
+        finish(emitter);
+
+        assertThat(registry.get(sessionId, deviceId)).isNull();
+    }
+
+    @Test
+    @DisplayName("같은 키로 다시 연결한 뒤 이전 연결이 끝나도 새 emitter가 남는다")
+    void oldConnectionDoesNotRemoveNewEmitter() throws Exception {
+        UUID sessionId = UUID.randomUUID();
+        SseEmitter old = registry.create(sessionId, "dev-1", null);
+        SseEmitter reconnected = registry.create(sessionId, "dev-1", null);
+
+        finish(old);
+        assertThat(registry.get(sessionId, "dev-1")).isSameAs(reconnected);
+
+        finish(reconnected);
+        assertThat(registry.get(sessionId, "dev-1")).isNull();
+    }
+
+    /** onCompletion은 서블릿 컨테이너가 비동기 요청을 끝낼 때 불린다. 컨트롤러가 돌려준 상황을 만들어 끝까지 진행한다. */
+    private static void finish(SseEmitter emitter) throws Exception {
         MvcResult result = MockMvcBuilders.standaloneSetup(new EmitterController(emitter)).build()
                 .perform(get("/stream")).andReturn();
         emitter.complete();
         result.getRequest().getAsyncContext().complete();
-
-        assertThat(registry.get(sessionId, deviceId)).isNull();
     }
 
     @RestController

@@ -22,9 +22,9 @@ public class SseEmitterRegistry {
     public SseEmitter register(UUID sessionUuid) {
         SseEmitter emitter = new SseEmitter(DEFAULT_TIMEOUT_MS);
         emitters.put(sessionUuid.toString(), emitter);
-        emitter.onCompletion(() -> emitters.remove(sessionUuid.toString()));
-        emitter.onTimeout(() -> emitters.remove(sessionUuid.toString()));
-        emitter.onError(e -> emitters.remove(sessionUuid.toString()));
+        emitter.onCompletion(() -> emitters.remove(sessionUuid.toString(), emitter));
+        emitter.onTimeout(() -> emitters.remove(sessionUuid.toString(), emitter));
+        emitter.onError(e -> emitters.remove(sessionUuid.toString(), emitter));
         return emitter;
     }
 
@@ -33,9 +33,10 @@ public class SseEmitterRegistry {
         String k = key(sessionUuid, deviceId);
         SseEmitter emitter = new SseEmitter(DEFAULT_TIMEOUT_MS);
         emitters.put(k, emitter);
-        emitter.onCompletion(() -> emitters.remove(k));
-        emitter.onTimeout(() -> emitters.remove(k));
-        emitter.onError(e -> emitters.remove(k));
+        // 같은 키로 다시 연결한 뒤 이전 연결이 끝나도 새 emitter를 지우지 않도록 자기 자신일 때만 지운다
+        emitter.onCompletion(() -> emitters.remove(k, emitter));
+        emitter.onTimeout(() -> emitters.remove(k, emitter));
+        emitter.onError(e -> emitters.remove(k, emitter));
         // 여기서 lastEventId 기반 replay 로직을 붙일 수 있음(현재는 패스)
         return emitter;
     }
