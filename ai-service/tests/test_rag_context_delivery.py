@@ -9,9 +9,7 @@ DB, ChromaDB, 임베딩 모델은 가짜 모듈로 바꾸므로 외부 서비스
     python -m pytest
 """
 
-import asyncio
 import copy
-import queue
 import sys
 import threading
 import types
@@ -79,7 +77,7 @@ class Harness:
         inputs: {발언 번호: 그 발언 중에 /input으로 들어오는 사용자 입력}
         """
         session = self.main.Session("test-session", question)
-        session.user_input_queue = queue.Queue()
+        run = session.start_run()
         self.main.SESSIONS[session.session_id] = session
 
         def on_request(count):
@@ -89,14 +87,8 @@ class Harness:
                 session.closed = True
 
         self.on_request = on_request
-        responses = queue.Queue()
-        run_with_timeout(
-            self.main.run_autogen_discussion,
-            session,
-            responses,
-            session.user_input_queue,
-        )
-        return session, list(responses.queue)
+        run_with_timeout(self.main.run_autogen_discussion, session, run)
+        return session, list(run.ai_response_queue.queue)
 
     def post_input(self, session_id, user_input):
         """/input 엔드포인트 함수를 그대로 호출한다"""
@@ -105,7 +97,10 @@ class Harness:
             async def json(self):
                 return {"session_id": session_id, "user_input": user_input}
 
-        asyncio.run(self.main.input_message(FakeRequest()))
+        # asyncio.run은 Windows에서 루프용 소켓을 만들다가 가끔 실패한다(WinError 10014).
+        # 실제로 기다리는 지점이 없는 함수라 이벤트 루프 없이 끝까지 실행한다.
+        with pytest.raises(StopIteration):
+            self.main.input_message(FakeRequest()).send(None)
 
 
 def run_with_timeout(target, *args):
@@ -195,7 +190,7 @@ def test_search_results_do_not_accumulate_over_turns(harness):
         assert len(messages) <= 5
 
     # 대화 기록과 응답에는 검색 결과나 지시문이 남지 않는다.
-    histories = [session.messages] + [
+    histories = [session.run.messages] + [
         agent.chat_messages[harness.main.user]
         for agent in session.ai_agents.values()
         if harness.main.user in agent.chat_messages
