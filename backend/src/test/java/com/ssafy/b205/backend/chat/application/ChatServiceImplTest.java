@@ -16,6 +16,7 @@ import com.ssafy.b205.backend.user.domain.entity.User;
 import com.ssafy.b205.backend.user.domain.entity.UserStatus;
 import com.ssafy.b205.backend.user.domain.repository.UserRepository;
 import com.ssafy.b205.backend.infra.client.fastai.FastAiGateway;
+import com.ssafy.b205.backend.infra.client.fastai.FastAiProperties;
 import com.ssafy.b205.backend.infra.mongo.chat.ChatMessageDoc;
 import com.ssafy.b205.backend.infra.mongo.chat.ChatMessageRepository;
 import com.ssafy.b205.backend.infra.sse.SseEmitterRegistry;
@@ -73,7 +74,8 @@ class ChatServiceImplTest {
     void setUp() {
         chatService = new ChatServiceImpl(
                 sessionRepo, cspRepo, msgRepo, personaRepo, userRepository,
-                gateway, emitterRegistry, txManager
+                gateway, emitterRegistry, txManager,
+                new FastAiProperties("http://localhost", 1000, 5000, 5000, 10_000)
         );
     }
 

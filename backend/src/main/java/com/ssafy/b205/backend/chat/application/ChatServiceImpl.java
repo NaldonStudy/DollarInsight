@@ -15,6 +15,7 @@ import com.ssafy.b205.backend.persona.domain.repository.PersonaRepository;
 import com.ssafy.b205.backend.user.domain.entity.User;
 import com.ssafy.b205.backend.user.domain.repository.UserRepository;
 import com.ssafy.b205.backend.infra.client.fastai.FastAiGateway;
+import com.ssafy.b205.backend.infra.client.fastai.FastAiProperties;
 import com.ssafy.b205.backend.infra.mongo.chat.ChatMessageDoc;
 import com.ssafy.b205.backend.infra.mongo.chat.ChatMessageRepository;
 import com.ssafy.b205.backend.infra.sse.SseEmitterRegistry;
@@ -34,6 +35,7 @@ import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.bson.types.ObjectId;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -68,6 +70,7 @@ public class ChatServiceImpl implements ChatService {
     private final FastAiGateway gateway;
     private final SseEmitterRegistry emitterRegistry;
     private final PlatformTransactionManager transactionManager;
+    private final FastAiProperties fastAiProps;
 
     /** UUID → 내부 int id */
     private int toUserId(String userUuid) {
@@ -225,9 +228,11 @@ public class ChatServiceImpl implements ChatService {
         replayMissedMessages(emitter, sessionUuid, lastEventId);
         final Disposable keepAlive = startKeepAlive(emitter);
 
-        // AI 서비스 스트림 준비 완료를 기다리기 위한 CountDownLatch
-        final java.util.concurrent.CountDownLatch readyLatch = new java.util.concurrent.CountDownLatch(1);
-        final java.util.concurrent.atomic.AtomicBoolean readyReceived = new java.util.concurrent.atomic.AtomicBoolean(false);
+        // ready 이벤트가 늦으면 경고만 남긴다. 스레드를 붙잡고 기다리지 않도록 타이머로 처리한다.
+        final int readyWarnAfterMs = fastAiProps.getReadyWarnAfterMs();
+        final Disposable readyWatch = Mono.delay(Duration.ofMillis(readyWarnAfterMs))
+                .subscribe(tick -> log.warn("[ChatSvc-W31] AI 서비스 ready 이벤트를 {}ms 내에 받지 못함 (스트림은 계속 유지) sessionUuid={}",
+                        readyWarnAfterMs, sessionUuid));
 
         final Disposable sub = gateway.stream(sessionUuid.toString())
                 .doOnError(err -> {
@@ -251,8 +256,7 @@ public class ChatServiceImpl implements ChatService {
                         // ready 이벤트 처리: AI 서비스가 세션과 스트림 준비 완료를 알릴 때
                         if ("ready".equals(eventName)) {
                             log.info("[ChatSvc-24] AI 서비스 ready 이벤트 수신 (세션 및 스트림 준비 완료)");
-                            readyReceived.set(true);
-                            readyLatch.countDown(); // 준비 완료 신호
+                            readyWatch.dispose();
                             emitter.send(buildEvent(eventName, eventId, defaultPayload));
                             return;
                         }
@@ -330,27 +334,12 @@ public class ChatServiceImpl implements ChatService {
         Runnable disposeAll = () -> {
             sub.dispose();
             keepAlive.dispose();
+            readyWatch.dispose();
         };
         emitter.onCompletion(disposeAll);
         emitter.onTimeout(disposeAll);
         emitter.onError(e -> disposeAll.run());
-        
-        // AI 서비스 스트림이 ready 이벤트를 보낼 때까지 대기 (최대 10초)
-        // 백그라운드 스레드에서 대기하여 메인 스레드를 블로킹하지 않음
-        CompletableFuture.runAsync(() -> {
-            try {
-                boolean ready = readyLatch.await(10, java.util.concurrent.TimeUnit.SECONDS);
-                if (ready) {
-                    log.info("[ChatSvc-31] AI 서비스 스트림 준비 완료 확인됨");
-                } else {
-                    log.warn("[ChatSvc-W31] AI 서비스 ready 이벤트를 10초 내에 받지 못함 (스트림은 계속 유지)");
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                log.warn("[ChatSvc-W32] Ready 이벤트 대기 중단됨");
-            }
-        }, asyncExecutor);
-        
+
         return emitter;
     }
 
