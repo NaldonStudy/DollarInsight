@@ -1,7 +1,7 @@
 package com.ssafy.b205.backend.infra.security;
 
+import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
-import com.ssafy.b205.backend.support.response.ApiResponse;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
 import org.junit.jupiter.api.DisplayName;
@@ -25,8 +25,8 @@ class JsonHandlersTest {
         entryPoint.commence(req, res, new org.springframework.security.core.AuthenticationException("x") {});
 
         assertThat(res.getStatus()).isEqualTo(401);
-        ApiResponse<?> api = om.readValue(res.getContentAsByteArray(), ApiResponse.class);
-        assertThat(api.isOk()).isFalse();
+        JsonNode api = om.readTree(res.getContentAsByteArray());
+        assertThat(api.get("ok").booleanValue()).isFalse();
     }
 
     @Test
@@ -39,7 +39,7 @@ class JsonHandlersTest {
         handler.handle(req, res, new org.springframework.security.access.AccessDeniedException("nope"));
 
         assertThat(res.getStatus()).isEqualTo(403);
-        ApiResponse<?> api = om.readValue(res.getContentAsByteArray(), ApiResponse.class);
-        assertThat(api.isOk()).isFalse();
+        JsonNode api = om.readTree(res.getContentAsByteArray());
+        assertThat(api.get("ok").booleanValue()).isFalse();
     }
 }

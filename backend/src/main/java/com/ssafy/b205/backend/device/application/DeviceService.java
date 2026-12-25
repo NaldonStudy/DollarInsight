@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.device.application;
+package com.ssafy.b205.backend.device.application;
 
 import com.ssafy.b205.backend.device.domain.entity.UserDevice;
 

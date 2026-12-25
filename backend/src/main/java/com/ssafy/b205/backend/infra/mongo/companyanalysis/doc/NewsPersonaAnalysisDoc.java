@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.infra.mongo.companyanalysis.doc;
+package com.ssafy.b205.backend.infra.mongo.companyanalysis.doc;
 
 import com.ssafy.b205.backend.companyanalysis.domain.model.PersonaCommentSource;
 import lombok.Getter;

@@ -3,6 +3,8 @@
 에이전트별 프롬프트, 모델 설정, DB 설정 및 프롬프트 구성 로직
 """
 
+from relevance import is_document_about_question, is_row_for_question
+
 # ============================================================================
 # 에이전트 기본 설정
 # ============================================================================
@@ -329,16 +331,22 @@ def _is_relevant(result_text: str, user_keywords: set) -> bool:
 
 
 def _filter_search_results(
-    results: list, user_keywords: set, max_results: int = 2
+    results: list, user_keywords: set, matches, max_results: int = 2
 ) -> list:
     """
     검색 결과를 사용자 입력과 관련 있는 것만 필터링
+
+    matches: 키워드가 그대로 없는 결과를 한 번 더 확인하는 함수 (relevance 모듈)
     """
     if not results:
         return []
 
     # 관련 있는 결과만 필터링
-    relevant_results = [r for r in results if _is_relevant(str(r), user_keywords)]
+    relevant_results = [
+        r
+        for r in results
+        if _is_relevant(str(r), user_keywords) or matches(str(r))
+    ]
 
     # 관련 있는 결과가 없으면 빈 목록 반환 (해당 섹션 자체를 제거)
     if not relevant_results:
@@ -406,12 +414,17 @@ def build_search_prompt(
                     user_keywords = fallback_keywords
                     break
 
+    def is_about_question(document):
+        return is_document_about_question(document, user_input, user_keywords)
+
     rag_sections = []
 
     # 1. PostgreSQL 검색 결과 (필터링)
     if postgres_results:
         filtered_pg = _filter_search_results(
-            postgres_results, user_keywords, max_results=2
+            postgres_results,
+            user_keywords,
+            lambda row: is_row_for_question(row, user_input),
         )
         if filtered_pg:
             pg_text = "\n".join([f"  - {r}" for r in filtered_pg])
@@ -422,7 +435,7 @@ def build_search_prompt(
     # 2. BM25 키워드 검색 결과 (필터링)
     if bm25_results:
         filtered_bm25 = _filter_search_results(
-            bm25_results, user_keywords, max_results=2
+            bm25_results, user_keywords, is_about_question
         )
         if filtered_bm25:
             bm25_text = "\n".join(
@@ -438,7 +451,7 @@ def build_search_prompt(
     # 3. 벡터 의미 검색 결과 (필터링)
     if vector_results:
         filtered_vector = _filter_search_results(
-            vector_results, user_keywords, max_results=2
+            vector_results, user_keywords, is_about_question
         )
         if filtered_vector:
             vector_text = "\n".join(
@@ -570,16 +583,10 @@ def make_agent(
             recipient._last_search_results = {}
 
         # 1. 사용자 입력 찾기 (검색 키워드)
-        user_input = None
-        for msg in reversed(messages):
-            if msg.get("role") == "user":
-                content = msg.get("content", "").strip()
-                if content and len(content) < 200:
-                    user_input = content
-                    break
-
-        if not user_input:
-            user_input = "투자"  # 기본값
+        question = _find_last_question(messages)
+        if question is None:
+            return None
+        user_input = question["content"].strip()
 
         # 2. 에이전트별 검색 쿼리 확장 (뉴스 필터링)
         expanded_query = user_input
@@ -649,6 +656,44 @@ def make_agent(
 
     agent.prepare_prompt = prepare_prompt
     return agent
+
+
+def _find_last_question(messages):
+    """
+    가장 최근의 사용자 질문 메시지를 찾는다 (없으면 None)
+
+    대화 기록에서 role이 user인 메시지는 사용자 입력뿐이다. 페르소나 발언은 assistant로
+    저장되고, 검색 프롬프트는 기록에 남지 않는다. 빈 입력은 질문으로 보지 않는다.
+    """
+    for msg in reversed(messages):
+        if msg.get("role") == "user" and msg.get("content", "").strip():
+            return msg
+    return None
+
+
+def build_reply_messages(speaker, recent_messages, all_messages):
+    """
+    이번 발언에서 모델에 보낼 메시지 목록 생성
+
+    generate_reply()는 messages와 sender만 모델에 전달하므로, 검색 결과가 담긴
+    프롬프트를 마지막 메시지로 붙인다. 새 목록을 만들어 반환하므로 대화 기록에는
+    검색 결과가 남지 않는다. 사용자 질문이 아직 없으면 최근 대화만 보낸다.
+
+    Args:
+        speaker: 발언할 에이전트 (make_agent로 생성)
+        recent_messages: 모델에 보여줄 최근 대화
+        all_messages: 전체 대화 (최근 대화에 사용자 질문이 없을 때 질문을 찾는 용도)
+    """
+    search_messages = recent_messages
+    if _find_last_question(recent_messages) is None:
+        last_question = _find_last_question(all_messages)
+        if last_question:
+            search_messages = [last_question] + recent_messages
+
+    prompt = speaker.prepare_prompt(search_messages)
+    if not prompt:
+        return list(recent_messages)
+    return recent_messages + [{"content": prompt, "role": "user", "name": "user"}]
 
 
 def create_all_agents(

@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.auth.application;
+package com.ssafy.b205.backend.auth.application;
 
 import com.ssafy.b205.backend.user.adapter.web.dto.response.TokenPairResponse;
 import com.ssafy.b205.backend.user.domain.entity.ProviderType;
@@ -18,7 +18,8 @@ import com.ssafy.b205.backend.support.error.ErrorCode;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
 import org.springframework.beans.factory.annotation.Qualifier;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.http.MediaType;
 import org.springframework.stereotype.Service;
 import org.springframework.util.LinkedMultiValueMap;
@@ -42,6 +43,7 @@ public class OAuthLoginService {
     private final UserService userService;
     private final SessionService sessionService;
     private final UserOauthAccountRepository oauthRepo;
+    private final PlatformTransactionManager transactionManager;
 
     // 명시 생성자 + @Qualifier
     public OAuthLoginService(
@@ -52,7 +54,8 @@ public class OAuthLoginService {
             UserRepository userRepository,
             UserService userService,
             SessionService sessionService,
-            UserOauthAccountRepository oauthRepo
+            UserOauthAccountRepository oauthRepo,
+            PlatformTransactionManager transactionManager
     ) {
         this.kakaoWebClient = kakaoWebClient;
         this.googleWebClient = googleWebClient;
@@ -62,9 +65,10 @@ public class OAuthLoginService {
         this.userService = userService;
         this.sessionService = sessionService;
         this.oauthRepo = oauthRepo;
+        this.transactionManager = transactionManager;
     }
 
-    @Transactional
+    /** 카카오 응답을 기다리는 동안 DB 커넥션을 쥐지 않도록, 트랜잭션은 프로필을 받은 뒤에 연다. */
     public TokenPairResponse loginWithKakao(String code, String redirectUri, String deviceId) {
 // --- 1) 코드 → 토큰 교환
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
@@ -119,16 +123,10 @@ public class OAuthLoginService {
                 ? me.getKakaoAccount().getProfile().getNickname()
                 : null;
 
-        User user = resolveUser(provider, providerUserId, emailFromProvider, nicknameFromProvider);
-
-        // --- 4) 우리 JWT 발급 (기기 바인딩)
-        String access = userService.createAccessFor(user, deviceId);
-        String refresh = sessionService.issueRefreshAndStore(user.getUuid().toString(), deviceId);
-
-        return new TokenPairResponse(access, refresh);
+        return linkAndIssueTokens(provider, providerUserId, emailFromProvider, nicknameFromProvider, deviceId);
     }
 
-    @Transactional
+    /** 구글 응답을 기다리는 동안 DB 커넥션을 쥐지 않도록, 트랜잭션은 프로필을 받은 뒤에 연다. */
     public TokenPairResponse loginWithGoogle(String code, String redirectUri, String codeVerifier, String deviceId) {
         MultiValueMap<String, String> form = new LinkedMultiValueMap<>();
         form.add("grant_type", "authorization_code");
@@ -189,12 +187,21 @@ public class OAuthLoginService {
         final String emailFromProvider = me.getEmail();
         final String nicknameFromProvider = firstNonBlank(me.getName(), me.getGivenName());
 
-        User user = resolveUser(provider, providerUserId, emailFromProvider, nicknameFromProvider);
+        return linkAndIssueTokens(provider, providerUserId, emailFromProvider, nicknameFromProvider, deviceId);
+    }
 
-        String access = userService.createAccessFor(user, deviceId);
-        String refresh = sessionService.issueRefreshAndStore(user.getUuid().toString(), deviceId);
-
-        return new TokenPairResponse(access, refresh);
+    /** 계정 연동(또는 가입)과 JWT 발급(기기 바인딩)을 한 트랜잭션으로 묶는다. 중간에 실패하면 함께 롤백된다. */
+    private TokenPairResponse linkAndIssueTokens(ProviderType provider,
+                                                 String providerUserId,
+                                                 String emailFromProvider,
+                                                 String nicknameFromProvider,
+                                                 String deviceId) {
+        return new TransactionTemplate(transactionManager).execute(status -> {
+            User user = resolveUser(provider, providerUserId, emailFromProvider, nicknameFromProvider);
+            String access = userService.createAccessFor(user, deviceId);
+            String refresh = sessionService.issueRefreshAndStore(user.getUuid().toString(), deviceId);
+            return new TokenPairResponse(access, refresh);
+        });
     }
 
     private User resolveUser(ProviderType provider,

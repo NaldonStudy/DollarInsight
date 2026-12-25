@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.chat.application;
+package com.ssafy.b205.backend.chat.application;
 
 import com.ssafy.b205.backend.chat.adapter.web.dto.request.AppendMessageRequest;
 import com.ssafy.b205.backend.chat.adapter.web.dto.request.CreateSessionRequest;
@@ -15,6 +15,7 @@ import com.ssafy.b205.backend.persona.domain.repository.PersonaRepository;
 import com.ssafy.b205.backend.user.domain.entity.User;
 import com.ssafy.b205.backend.user.domain.repository.UserRepository;
 import com.ssafy.b205.backend.infra.client.fastai.FastAiGateway;
+import com.ssafy.b205.backend.infra.client.fastai.FastAiProperties;
 import com.ssafy.b205.backend.infra.mongo.chat.ChatMessageDoc;
 import com.ssafy.b205.backend.infra.mongo.chat.ChatMessageRepository;
 import com.ssafy.b205.backend.infra.sse.SseEmitterRegistry;
@@ -30,10 +31,12 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
+import org.springframework.web.reactive.function.client.WebClientResponseException;
 import org.springframework.web.servlet.mvc.method.annotation.SseEmitter;
 import org.bson.types.ObjectId;
 import reactor.core.Disposable;
 import reactor.core.publisher.Flux;
+import reactor.core.publisher.Mono;
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import com.fasterxml.jackson.databind.node.ObjectNode;
@@ -68,6 +71,7 @@ public class ChatServiceImpl implements ChatService {
     private final FastAiGateway gateway;
     private final SseEmitterRegistry emitterRegistry;
     private final PlatformTransactionManager transactionManager;
+    private final FastAiProperties fastAiProps;
 
     /** UUID → 내부 int id */
     private int toUserId(String userUuid) {
@@ -78,27 +82,21 @@ public class ChatServiceImpl implements ChatService {
 
     // ============ Session ============
 
+    /**
+     * AI 서비스 호출은 트랜잭션 밖에서 한다. DB 커넥션을 쥔 채 외부 응답을 기다리지 않기 위함이다.
+     * 세션 UUID를 먼저 정해 AI 세션을 만들고, 성공했을 때만 DB에 저장한다.
+     * 이 순서의 절충: AI 호출이 실패하면 DB에 남는 것이 없는 대신, DB 저장이 실패하면 주인 없는 AI 세션이 남는다.
+     * 그래서 저장에 실패하면 AI에 STOP을 보내 토론이 이어지지 않게 한다(최선 노력이며 AI 세션을 지우지는 않는다).
+     */
     @Override
-    @Transactional
     public CreateSessionResponse createSession(String userUuid, CreateSessionRequest req) {
-        final int userId = toUserId(userUuid);
+        final EnabledPersonas enabled = readTx().execute(status -> {
+            final int userId = toUserId(userUuid);
+            return new EnabledPersonas(userId, personaRepo.findEnabledByUserId(userId));
+        });
+        final List<String> personaCodes = enabled.personas().stream().map(Persona::getCode).toList();
+        final UUID sessionUuid = UUID.randomUUID();
 
-        // 활성 페르소나 코드
-        final List<Persona> enabled = personaRepo.findEnabledByUserId(userId);
-        final List<String> personaCodes = enabled.stream().map(Persona::getCode).toList();
-
-        final ChatSession session = sessionRepo.save(
-                ChatSession.create(userId, req.getTopicType(), req.getTitle(), req.getTicker(), req.getCompanyNewsId())
-        );
-
-        // 세션-페르소나 스냅샷
-        final var links = enabled.stream()
-                .map(p -> ChatSessionPersona.of(session.getId(), p.getId()))
-                .toList();
-        cspRepo.saveAll(links);
-
-        final UUID sessionUuid = session.getUuid();
-        
         // AI 서비스 세션도 미리 생성 (빈 메시지로 초기화)
         // 세션이 생성되지 않은 상태에서 스트림 연결을 방지하기 위함
         try {
@@ -107,15 +105,41 @@ public class ChatServiceImpl implements ChatService {
             gateway.start(sessionUuid.toString(), "", 3000, personaCodes);
             log.info("[ChatSvc-02] AI 서비스 세션 생성 완료 sessionUuid={}", sessionUuid);
         } catch (Exception e) {
-            log.error("[ChatSvc-E11] AI 서비스 세션 생성 실패 sessionUuid={}, error={}", sessionUuid, e.getMessage());
-            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 세션 생성 실패: " + e.getMessage());
+            log.error("[ChatSvc-E11] AI 서비스 세션 생성 실패 sessionUuid={}", sessionUuid, e);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 세션 생성 실패");
+        }
+
+        final ChatSession session;
+        try {
+            session = writeTx().execute(status -> {
+                final ChatSession saved = sessionRepo.save(ChatSession.createWithUuid(
+                        enabled.userId(), sessionUuid, req.getTopicType(), req.getTitle(), req.getTicker(), req.getCompanyNewsId()));
+                // 세션-페르소나 스냅샷
+                cspRepo.saveAll(enabled.personas().stream()
+                        .map(p -> ChatSessionPersona.of(saved.getId(), p.getId()))
+                        .toList());
+                return saved;
+            });
+        } catch (RuntimeException e) {
+            log.error("[ChatSvc-E15] 세션 저장 실패, AI 세션 중단 요청 sessionUuid={}", sessionUuid, e);
+            stopOrphanAiSession(sessionUuid);
+            throw e;
         }
 
         return new CreateSessionResponse(
-                sessionUuid,
+                session.getUuid(),
                 personaCodes,
                 session.getCreatedAt().toInstant() // ✅ DTO가 Instant
         );
+    }
+
+    /** DB에 저장되지 못한 AI 세션을 멈춘다. 실패해도 로그만 남겨 원래 예외를 가리지 않는다. */
+    private void stopOrphanAiSession(UUID sessionUuid) {
+        try {
+            gateway.control(sessionUuid.toString(), "STOP", null);
+        } catch (RuntimeException e) {
+            log.warn("[ChatSvc-W15] 저장되지 못한 AI 세션 중단 실패 sessionUuid={}", sessionUuid, e);
+        }
     }
 
     @Override
@@ -139,57 +163,67 @@ public class ChatServiceImpl implements ChatService {
         session.markDeleted();
     }
 
+    /** 소유권 확인, AI 호출, updated_at 갱신을 나눠 AI 응답을 기다리는 동안 DB 커넥션을 쥐지 않는다. */
     @Override
-    @Transactional
     public AppendMessageResponse appendUserMessage(String userUuid, UUID sessionUuid, AppendMessageRequest req) {
-        final int userId = toUserId(userUuid);
         // 채팅방 입장 시 이미 세션이 존재하므로, 세션 검증만 수행
-        final ChatSession session = loadOwnedSession(userId, sessionUuid); // 소유권 검증
-        final UUID actualSessionUuid = session.getUuid();
+        final int sessionDbId = requireOwnedSession(userUuid, sessionUuid);
+        final String content = req.getContent();
 
         final ChatMessageDoc saved = msgRepo.save(ChatMessageDoc.builder()
-                .sessionUuid(actualSessionUuid)
+                .sessionUuid(sessionUuid)
                 .role("user")
-                .content(req.getContent())
+                .content(content)
                 .ts(Instant.now())
                 .build());
 
-        final long userMsgCount = msgRepo.countBySessionUuidAndRole(actualSessionUuid, "user");
+        final long userMsgCount = msgRepo.countBySessionUuidAndRole(sessionUuid, "user");
 
-        // AI 서비스 호출을 비동기로 처리하여 응답 지연 방지
-        final UUID finalSessionUuid = actualSessionUuid;
-        final String finalContent = req.getContent();
-        
         if (userMsgCount <= 1) {
-            final var personaIds = cspRepo.findPersonaIdsBySessionId(session.getId());
+            startAiSession(sessionDbId, sessionUuid, content);
+        } else {
+            sendInputOrRecreateSession(sessionDbId, sessionUuid, content);
+        }
+
+        writeTx().executeWithoutResult(status -> sessionRepo.touchUpdatedAt(sessionDbId, OffsetDateTime.now()));
+        return new AppendMessageResponse(saved.getId());
+    }
+
+    /** 세션의 페르소나로 AI 세션을 시작하면서 메시지를 전달한다(동기). */
+    private void startAiSession(int sessionDbId, UUID sessionUuid, String content) {
+        final List<String> personas = readTx().execute(status -> {
+            final var personaIds = cspRepo.findPersonaIdsBySessionId(sessionDbId);
             if (personaIds.isEmpty()) {
                 throw new AppException(ErrorCode.BAD_REQUEST, "세션의 페르소나 매핑이 없습니다.");
             }
-            final var personas = personaRepo.findAllById(personaIds).stream().map(Persona::getCode).toList();
-            
-            // /start 호출을 동기로 처리 (AI 서비스 세션 생성 완료 후 응답 반환)
-            try {
-                log.info("[ChatSvc-11] AI 세션 시작 (동기) sessionUuid={}, personas={}", finalSessionUuid, personas);
-                gateway.start(finalSessionUuid.toString(), finalContent, 3000, personas);
-                log.info("[ChatSvc-12] AI 세션 시작 완료 sessionUuid={}", finalSessionUuid);
-            } catch (Exception e) {
-                log.error("[ChatSvc-E12] AI 세션 시작 실패 sessionUuid={}, error={}", finalSessionUuid, e.getMessage());
-                throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 세션 시작 실패: " + e.getMessage());
-            }
-        } else {
-            // /input 호출도 동기로 처리
-            try {
-                log.info("[ChatSvc-13] 사용자 입력 전달 (동기) sessionUuid={}", finalSessionUuid);
-                gateway.sendUserInput(finalSessionUuid.toString(), finalContent);
-                log.info("[ChatSvc-14] 사용자 입력 전달 완료 sessionUuid={}", finalSessionUuid);
-            } catch (Exception e) {
-                log.error("[ChatSvc-E13] 사용자 입력 전달 실패 sessionUuid={}, error={}", finalSessionUuid, e.getMessage());
-                throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 입력 전달 실패: " + e.getMessage());
-            }
+            return personaRepo.findAllById(personaIds).stream().map(Persona::getCode).toList();
+        });
+        try {
+            log.info("[ChatSvc-11] AI 세션 시작 (동기) sessionUuid={}, personas={}", sessionUuid, personas);
+            gateway.start(sessionUuid.toString(), content, 3000, personas);
+            log.info("[ChatSvc-12] AI 세션 시작 완료 sessionUuid={}", sessionUuid);
+        } catch (Exception e) {
+            log.error("[ChatSvc-E12] AI 세션 시작 실패 sessionUuid={}", sessionUuid, e);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 세션 시작 실패");
         }
+    }
 
-        sessionRepo.touchUpdatedAt(session.getId(), OffsetDateTime.now());
-        return new AppendMessageResponse(saved.getId());
+    /**
+     * 사용자 입력을 전달한다(동기). AI 세션은 AI 서비스 메모리에만 있어 재시작하면 사라지고 /input이 404를 준다.
+     * 이때만 /start로 한 번 다시 만든다. 새 AI 세션에는 이전 대화가 없다.
+     */
+    private void sendInputOrRecreateSession(int sessionDbId, UUID sessionUuid, String content) {
+        try {
+            log.info("[ChatSvc-13] 사용자 입력 전달 (동기) sessionUuid={}", sessionUuid);
+            gateway.sendUserInput(sessionUuid.toString(), content);
+            log.info("[ChatSvc-14] 사용자 입력 전달 완료 sessionUuid={}", sessionUuid);
+        } catch (WebClientResponseException.NotFound e) {
+            log.warn("[ChatSvc-W13] AI 세션이 없어 다시 시작 sessionUuid={}", sessionUuid);
+            startAiSession(sessionDbId, sessionUuid, content);
+        } catch (Exception e) {
+            log.error("[ChatSvc-E13] 사용자 입력 전달 실패 sessionUuid={}", sessionUuid, e);
+            throw new AppException(ErrorCode.INTERNAL_ERROR, "AI 서비스 입력 전달 실패");
+        }
     }
 
     // ============ Stream ============
@@ -206,9 +240,11 @@ public class ChatServiceImpl implements ChatService {
         replayMissedMessages(emitter, sessionUuid, lastEventId);
         final Disposable keepAlive = startKeepAlive(emitter);
 
-        // AI 서비스 스트림 준비 완료를 기다리기 위한 CountDownLatch
-        final java.util.concurrent.CountDownLatch readyLatch = new java.util.concurrent.CountDownLatch(1);
-        final java.util.concurrent.atomic.AtomicBoolean readyReceived = new java.util.concurrent.atomic.AtomicBoolean(false);
+        // ready 이벤트가 늦으면 경고만 남긴다. 스레드를 붙잡고 기다리지 않도록 타이머로 처리한다.
+        final int readyWarnAfterMs = fastAiProps.getReadyWarnAfterMs();
+        final Disposable readyWatch = Mono.delay(Duration.ofMillis(readyWarnAfterMs))
+                .subscribe(tick -> log.warn("[ChatSvc-W31] AI 서비스 ready 이벤트를 {}ms 내에 받지 못함 (스트림은 계속 유지) sessionUuid={}",
+                        readyWarnAfterMs, sessionUuid));
 
         final Disposable sub = gateway.stream(sessionUuid.toString())
                 .doOnError(err -> {
@@ -232,8 +268,7 @@ public class ChatServiceImpl implements ChatService {
                         // ready 이벤트 처리: AI 서비스가 세션과 스트림 준비 완료를 알릴 때
                         if ("ready".equals(eventName)) {
                             log.info("[ChatSvc-24] AI 서비스 ready 이벤트 수신 (세션 및 스트림 준비 완료)");
-                            readyReceived.set(true);
-                            readyLatch.countDown(); // 준비 완료 신호
+                            readyWatch.dispose();
                             emitter.send(buildEvent(eventName, eventId, defaultPayload));
                             return;
                         }
@@ -311,35 +346,18 @@ public class ChatServiceImpl implements ChatService {
         Runnable disposeAll = () -> {
             sub.dispose();
             keepAlive.dispose();
+            readyWatch.dispose();
         };
         emitter.onCompletion(disposeAll);
         emitter.onTimeout(disposeAll);
         emitter.onError(e -> disposeAll.run());
-        
-        // AI 서비스 스트림이 ready 이벤트를 보낼 때까지 대기 (최대 10초)
-        // 백그라운드 스레드에서 대기하여 메인 스레드를 블로킹하지 않음
-        CompletableFuture.runAsync(() -> {
-            try {
-                boolean ready = readyLatch.await(10, java.util.concurrent.TimeUnit.SECONDS);
-                if (ready) {
-                    log.info("[ChatSvc-31] AI 서비스 스트림 준비 완료 확인됨");
-                } else {
-                    log.warn("[ChatSvc-W31] AI 서비스 ready 이벤트를 10초 내에 받지 못함 (스트림은 계속 유지)");
-                }
-            } catch (InterruptedException e) {
-                Thread.currentThread().interrupt();
-                log.warn("[ChatSvc-W32] Ready 이벤트 대기 중단됨");
-            }
-        }, asyncExecutor);
-        
+
         return emitter;
     }
 
     @Override
-    @Transactional
     public void interrupt(String userUuid, UUID sessionUuid) {
-        final int userId = toUserId(userUuid);
-        loadOwnedSession(userId, sessionUuid);
+        requireOwnedSession(userUuid, sessionUuid);
         try {
             gateway.control(sessionUuid.toString(), "STOP", null); // FastAPI는 STOP 액션 사용
         } catch (Exception e) {
@@ -405,18 +423,14 @@ public class ChatServiceImpl implements ChatService {
 
 
     @Override
-    @Transactional
     public void resume(String userUuid, UUID sessionUuid) {
-        final int userId = toUserId(userUuid);
-        loadOwnedSession(userId, sessionUuid);
+        requireOwnedSession(userUuid, sessionUuid);
         gateway.control(sessionUuid.toString(), "RESUME", null);
     }
 
     @Override
-    @Transactional
     public void changePace(String userUuid, UUID sessionUuid, int paceMs) {
-        final int userId = toUserId(userUuid);
-        loadOwnedSession(userId, sessionUuid);
+        requireOwnedSession(userUuid, sessionUuid);
         gateway.control(sessionUuid.toString(), "CHANGE_PACE", paceMs);
     }
 
@@ -550,6 +564,24 @@ public class ChatServiceImpl implements ChatService {
             throw new AppException(ErrorCode.FORBIDDEN, E_OWNER);
         }
         return s;
+    }
+
+    /** 짧은 읽기 트랜잭션으로 소유권을 확인하고 세션의 내부 id를 돌려준다. 돌아오면 커넥션은 반납된 상태다. */
+    private int requireOwnedSession(String userUuid, UUID sessionUuid) {
+        return readTx().execute(status -> loadOwnedSession(toUserId(userUuid), sessionUuid).getId());
+    }
+
+    private TransactionTemplate readTx() {
+        final TransactionTemplate tx = new TransactionTemplate(transactionManager);
+        tx.setReadOnly(true);
+        return tx;
+    }
+
+    private TransactionTemplate writeTx() {
+        return new TransactionTemplate(transactionManager);
+    }
+
+    private record EnabledPersonas(int userId, List<Persona> personas) {
     }
 
     private static class AiPayload {

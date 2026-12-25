@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.companyanalysis.domain.model;
+package com.ssafy.b205.backend.companyanalysis.domain.model;
 
 import java.util.Locale;
 

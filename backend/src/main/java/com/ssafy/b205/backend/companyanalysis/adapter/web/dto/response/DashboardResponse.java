@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.companyanalysis.adapter.web.dto.response;
+package com.ssafy.b205.backend.companyanalysis.adapter.web.dto.response;
 
 import io.swagger.v3.oas.annotations.media.Schema;
 import lombok.Getter;

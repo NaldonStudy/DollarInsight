@@ -12,6 +12,7 @@ import openai
 
 from prompts import AGENT_DESCRIPTIONS, AGENT_DATABASES
 from database import (
+    MODEL_TIMEOUT_SECONDS,
     load_agent_collections,
     search_postgres,
     get_table_schema_info,
@@ -147,7 +148,11 @@ def analyze_company(company_name: str, company_info: str = "") -> Dict:
     if not OPENAI_API_KEY:
         raise ValueError("GMS_API_KEY가 설정되지 않았습니다.")
 
-    client = openai.OpenAI(api_key=OPENAI_API_KEY, base_url=GMS_BASE_URL)
+    client = openai.OpenAI(
+        api_key=OPENAI_API_KEY,
+        base_url=GMS_BASE_URL,
+        timeout=MODEL_TIMEOUT_SECONDS,
+    )
 
     # 각 페르소나별로 RAG 검색 수행
     print(f"🔍 페르소나별 RAG 검색 수행 중: {company_name}")

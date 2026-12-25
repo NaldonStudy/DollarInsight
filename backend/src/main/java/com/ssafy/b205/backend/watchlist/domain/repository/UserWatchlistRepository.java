@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.watchlist.domain.repository;
+package com.ssafy.b205.backend.watchlist.domain.repository;
 
 import com.ssafy.b205.backend.user.domain.entity.User;
 import com.ssafy.b205.backend.watchlist.domain.entity.UserWatchlist;

@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.chat.application;
+package com.ssafy.b205.backend.chat.application;
 
 import com.ssafy.b205.backend.chat.adapter.web.dto.request.AppendMessageRequest;
 import com.ssafy.b205.backend.chat.adapter.web.dto.request.CreateSessionRequest;

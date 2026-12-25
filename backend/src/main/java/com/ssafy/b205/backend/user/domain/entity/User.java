@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.user.domain.entity;
+package com.ssafy.b205.backend.user.domain.entity;
 
 import jakarta.persistence.*;
 import lombok.*;

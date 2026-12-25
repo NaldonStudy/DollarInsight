@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.chat.adapter.web.dto.request;
+package com.ssafy.b205.backend.chat.adapter.web.dto.request;
 
 import com.ssafy.b205.backend.chat.domain.entity.ChatTopicType;
 import io.swagger.v3.oas.annotations.media.Schema;

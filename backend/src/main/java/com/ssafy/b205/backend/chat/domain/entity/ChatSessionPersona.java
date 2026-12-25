@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.chat.domain.entity;
+package com.ssafy.b205.backend.chat.domain.entity;
 
 import jakarta.persistence.*;
 import lombok.AccessLevel;

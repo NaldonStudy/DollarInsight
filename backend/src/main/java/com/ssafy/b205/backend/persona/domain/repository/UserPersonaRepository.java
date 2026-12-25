@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.persona.domain.repository;
+package com.ssafy.b205.backend.persona.domain.repository;
 
 import com.ssafy.b205.backend.persona.domain.entity.UserPersona;
 import org.springframework.data.jpa.repository.JpaRepository;

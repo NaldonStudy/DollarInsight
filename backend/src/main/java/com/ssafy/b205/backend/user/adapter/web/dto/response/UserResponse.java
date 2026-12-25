@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.user.adapter.web.dto.response;
+package com.ssafy.b205.backend.user.adapter.web.dto.response;
 
 import com.ssafy.b205.backend.user.domain.entity.User;
 import com.ssafy.b205.backend.user.domain.entity.UserStatus;

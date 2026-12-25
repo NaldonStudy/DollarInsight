@@ -33,6 +33,7 @@ from autogen_forum import (
     user,
     ACTIVE_AGENTS,
 )
+from prompts import build_reply_messages
 
 # 뉴스 분석용
 from news_analyzer import analyze_news
@@ -133,6 +134,38 @@ def convert_personas_to_english(personas: Optional[List[str]]) -> Optional[List[
 
 
 # ===== Session 관리 =====
+class DiscussionRun:
+    """
+    토론 스레드 하나의 실행 상태
+
+    /start가 다시 오면 세션은 그대로 두고 실행만 새로 만든다. 큐와 일시정지 상태를 실행마다
+    따로 두어, 이전 스레드가 새 토론에 영향을 주지 않게 한다.
+    """
+
+    def __init__(self, messages: List[dict]):
+        self.messages = list(messages)
+        self.ai_response_queue = queue.Queue()
+        self.user_input_queue = queue.Queue()
+        self.pause_mode = False
+        self._stop_event = threading.Event()
+
+    @property
+    def stopped(self) -> bool:
+        return self._stop_event.is_set()
+
+    def stop(self):
+        """스레드를 끝낸다. 입력을 기다리는 중이면 깨우고, 모델 호출 중이면 호출 뒤에 끝난다"""
+        self._stop_event.set()
+        self.user_input_queue.put(None)
+
+    def wait_for_input(self, timeout: Optional[float] = None) -> Optional[str]:
+        """사용자 입력을 기다린다. 시간이 지나거나 stop()이 불리면 None"""
+        try:
+            return self.user_input_queue.get(timeout=timeout)
+        except queue.Empty:
+            return None
+
+
 class Session:
     def __init__(
         self,
@@ -150,9 +183,9 @@ class Session:
         self.speakers = personas if personas else ACTIVE_AGENTS.copy()
         self.closed = False
         self.updated_at = time.time()
-        self.messages = [{"content": user_input, "role": "user", "name": "user"}]
         self.current_speaker_idx = 0
-        self.pause_mode = False
+        self.run: Optional[DiscussionRun] = None
+        self._run_lock = threading.Lock()  # run과 closed를 함께 바꾸는 동안 쥔다
         self.ai_agents = {
             "희열": 희열,
             "덕수": 덕수,
@@ -169,6 +202,26 @@ class Session:
 
     def mark_used(self):
         self.updated_at = time.time()
+
+    # stop()은 신호를 켜고 무제한 큐에 넣기만 하므로 락을 쥔 채 불러도 기다리지 않는다
+    def start_run(self) -> DiscussionRun:
+        """이전 토론을 끝내고 새 토론의 실행 상태를 만든다 (닫힌 세션이면 끝난 상태로 만든다)"""
+        with self._run_lock:
+            if self.run:
+                self.run.stop()
+            self.run = DiscussionRun(
+                [{"content": self.user_input, "role": "user", "name": "user"}]
+            )
+            if self.closed:
+                self.run.stop()
+            return self.run
+
+    def close(self):
+        """세션을 닫고 토론 스레드도 끝낸다"""
+        with self._run_lock:
+            self.closed = True
+            if self.run:
+                self.run.stop()
 
 
 SESSIONS: Dict[str, Session] = {}
@@ -195,7 +248,6 @@ async def get_or_create_session(
         else:
             if user_input is not None:
                 s.user_input = user_input
-                s.messages = [{"content": user_input, "role": "user", "name": "user"}]
                 s.current_speaker_idx = 0
             if pace_ms is not None:
                 s.pace_ms = max(200, pace_ms)
@@ -220,13 +272,11 @@ async def cleanup_sessions():
         now = time.time()
         expired = [sid for sid, s in SESSIONS.items() if now - s.updated_at > 3600]
         for sid in expired:
-            del SESSIONS[sid]
+            SESSIONS.pop(sid).close()
 
 
 # ===== AutoGen 토론 실행 =====
-def run_autogen_discussion(
-    session: Session, ai_response_queue: queue.Queue, user_input_queue: queue.Queue
-):
+def run_autogen_discussion(session: Session, run: DiscussionRun):
     """별도 스레드에서 AutoGen 토론 실행"""
     try:
         from autogen_forum import (
@@ -264,7 +314,7 @@ def run_autogen_discussion(
             return
 
         last_speaker = None
-        messages = session.messages.copy()
+        messages = run.messages
         spoken_agents = set()  # 발언한 에이전트 추적
         auto_turns = 0  # 사용자 입력 없이 진행된 턴 수
 
@@ -272,7 +322,7 @@ def run_autogen_discussion(
         emojis = {"희열": "🔥", "덕수": "🧘", "지율": "📊", "테오": "🚀", "민지": "📱"}
 
         for turn in range(MAX_ROUNDS * 5):
-            if session.closed or not session.running.is_set():
+            if run.stopped or session.closed or not session.running.is_set():
                 break
 
             print(f"\n{'='*60}")
@@ -318,21 +368,13 @@ def run_autogen_discussion(
 
                 speaker.chat_messages[user] = limited_messages
 
-                prompt_override = None
-                if hasattr(speaker, "prepare_prompt"):
-                    prompt_override = speaker.prepare_prompt(limited_messages)
-
-                generate_kwargs = {"messages": limited_messages, "sender": user}
-                if prompt_override:
-                    generate_kwargs["prompt"] = prompt_override
-
-                try:
-                    result = speaker.generate_reply(**generate_kwargs)
-                except TypeError:
-                    # 구버전 AutoGen 호환: prompt 인자를 지원하지 않는 경우
-                    result = speaker.generate_reply(
-                        messages=limited_messages, sender=user
-                    )
+                # 검색 결과는 이번 요청에만 붙이고 대화 기록에는 남기지 않는다
+                result = speaker.generate_reply(
+                    messages=build_reply_messages(speaker, limited_messages, messages),
+                    sender=user,
+                )
+                if run.stopped:
+                    break
 
                 if isinstance(result, tuple):
                     final, reply = result
@@ -411,15 +453,8 @@ def run_autogen_discussion(
                         }
                     )
 
-                    # 세션 메시지 업데이트 (최근 3개만 유지)
-                    session.messages = (
-                        messages[-MAX_CONTEXT_MESSAGES:]
-                        if len(messages) > MAX_CONTEXT_MESSAGES
-                        else messages
-                    )
-
                     # AI 응답을 큐에 전송 (speaker 이름을 영문으로 변환)
-                    ai_response_queue.put(
+                    run.ai_response_queue.put(
                         {
                             "speaker": to_english_name(speaker.name),
                             "content": ai_response,
@@ -432,107 +467,39 @@ def run_autogen_discussion(
 
             # 사용자 입력 대기
             print(f"\n{'='*60}")
-            if session.pause_mode:
+            if run.pause_mode:
                 print("⏸️  일시중단 모드 - 사용자 입력 대기 중...")
+                user_input = run.wait_for_input()
             else:
                 print(f"⌨️  사용자 입력 ({INPUT_TIMEOUT}초 타임아웃)")
+                user_input = run.wait_for_input(timeout=INPUT_TIMEOUT)
+                if user_input is None and not run.stopped:
+                    print(f"\n⏰ {INPUT_TIMEOUT}초 타임아웃 - 자동 진행")
             print(f"{'='*60}")
 
-            try:
-                if session.pause_mode:
-                    user_input = user_input_queue.get(block=True)
-                else:
-                    user_input = user_input_queue.get(timeout=INPUT_TIMEOUT)
-
-                if user_input and user_input.strip():
-                    # 사용자 입력이 있으면 자동 턴 카운터 리셋
-                    messages.append(
-                        {"content": user_input, "role": "user", "name": "user"}
-                    )
-                    session.messages = (
-                        messages[-MAX_CONTEXT_MESSAGES:]
-                        if len(messages) > MAX_CONTEXT_MESSAGES
-                        else messages
-                    )
-
-                    print(f"\n👤 사용자:")
-                    print(f"{'─'*40}")
-                    print(f"{user_input}")
-                    print(f"{'─'*40}\n")
-                    auto_turns = 0  # 카운터 리셋
-                    session.pause_mode = False  # 사용자 입력이 있으면 pause 모드 해제
-                else:
-                    # 사용자 입력이 없으면 자동 턴 증가
-                    auto_turns += 1
-                    if auto_turns >= AUTO_MAX_ROUNDS:
-                        print("\n" + "🏁" * 30)
-                        print(
-                            f"💥 {AUTO_MAX_ROUNDS}라운드 완료! 사용자 입력 대기 중..."
-                        )
-                        print("🏁" * 30)
-                        # pause 모드로 전환하여 사용자 입력 대기
-                        session.pause_mode = True
-                        # 사용자 입력을 무한정 대기 (block=True)
-                        try:
-                            user_input = user_input_queue.get(block=True)
-                            if user_input and user_input.strip():
-                                # 사용자 입력이 있으면 토론 재개
-                                messages.append(
-                                    {
-                                        "content": user_input,
-                                        "role": "user",
-                                        "name": "user",
-                                    }
-                                )
-                                session.messages = (
-                                    messages[-MAX_CONTEXT_MESSAGES:]
-                                    if len(messages) > MAX_CONTEXT_MESSAGES
-                                    else messages
-                                )
-                                print(f"\n👤 사용자:")
-                                print(f"{'─'*40}")
-                                print(f"{user_input}")
-                                print(f"{'─'*40}\n")
-                                auto_turns = 0  # 카운터 리셋
-                                session.pause_mode = False  # pause 모드 해제
-                        except Exception as e:
-                            print(f"❌ 사용자 입력 대기 중 에러: {e}")
-                            break
-            except queue.Empty:
-                print(f"\n⏰ {INPUT_TIMEOUT}초 타임아웃 - 자동 진행")
+            if not (user_input and user_input.strip()):
                 # 사용자 입력이 없으면 자동 턴 증가
                 auto_turns += 1
-                if auto_turns >= AUTO_MAX_ROUNDS:
+                if auto_turns >= AUTO_MAX_ROUNDS and not run.stopped:
                     print("\n" + "🏁" * 30)
                     print(f"💥 {AUTO_MAX_ROUNDS}라운드 완료! 사용자 입력 대기 중...")
                     print("🏁" * 30)
-                    # pause 모드로 전환하여 사용자 입력 대기
-                    session.pause_mode = True
-                    # 사용자 입력을 무한정 대기 (block=True)
-                    try:
-                        user_input = user_input_queue.get(block=True)
-                        if user_input and user_input.strip():
-                            # 사용자 입력이 있으면 토론 재개
-                            messages.append(
-                                {"content": user_input, "role": "user", "name": "user"}
-                            )
-                            session.messages = (
-                                messages[-MAX_CONTEXT_MESSAGES:]
-                                if len(messages) > MAX_CONTEXT_MESSAGES
-                                else messages
-                            )
-                            print(f"\n👤 사용자:")
-                            print(f"{'─'*40}")
-                            print(f"{user_input}")
-                            print(f"{'─'*40}\n")
-                            auto_turns = 0  # 카운터 리셋
-                            session.pause_mode = False  # pause 모드 해제
-                    except Exception as e:
-                        print(f"❌ 사용자 입력 대기 중 에러: {e}")
-                        break
-            except Exception as e:
-                print(f"❌ 사용자 입력 대기 에러: {e}")
+                    # pause 모드로 전환하고 입력, 재개, 종료 중 하나가 올 때까지 대기
+                    run.pause_mode = True
+                    user_input = run.wait_for_input()
+
+            if run.stopped:
                 break
+
+            if user_input and user_input.strip():
+                # 사용자 입력이 있으면 자동 턴 카운터를 리셋하고 토론 재개
+                messages.append({"content": user_input, "role": "user", "name": "user"})
+                print(f"\n👤 사용자:")
+                print(f"{'─'*40}")
+                print(f"{user_input}")
+                print(f"{'─'*40}\n")
+                auto_turns = 0
+                run.pause_mode = False
 
     except Exception as e:
         print(f"AutoGen 토론 실행 에러: {e}")
@@ -559,16 +526,12 @@ async def start(req: StartReq):
     )
     s.running.set()
 
-    ai_response_queue = queue.Queue()
-    user_input_queue = queue.Queue()
     thread = threading.Thread(
         target=run_autogen_discussion,
-        args=(s, ai_response_queue, user_input_queue),
+        args=(s, s.start_run()),
         daemon=True,
     )
     thread.start()
-    s.ai_response_queue = ai_response_queue
-    s.user_input_queue = user_input_queue
 
     return JSONResponse(
         {
@@ -586,11 +549,12 @@ async def control(req: ControlReq):
     action = req.action.upper()
 
     if action == "STOP":
-        s.pause_mode = True
+        if s.run:
+            s.run.pause_mode = True
     elif action == "RESUME":
-        s.pause_mode = False
-        if hasattr(s, "user_input_queue"):
-            s.user_input_queue.put("")
+        if s.run:
+            s.run.pause_mode = False
+            s.run.user_input_queue.put("")
     elif action == "CHANGE_PACE":
         if req.pace_ms is None:
             raise HTTPException(
@@ -618,9 +582,8 @@ async def input_message(request: Request):
 
     s = await get_session_or_404(session_id)
 
-    if hasattr(s, "user_input_queue"):
-        s.user_input_queue.put(user_input)
-        s.messages.append({"content": user_input, "role": "user", "name": "user"})
+    if s.run:
+        s.run.user_input_queue.put(user_input)
         s.current_speaker_idx = 0
 
     return {"ok": True, "message": "User input received"}
@@ -679,9 +642,6 @@ async def sse_generator(request: Request, session_id: str):
         await asyncio.sleep(0.5)
 
     # 세션을 찾았으므로 ready 이벤트 전송
-    if not hasattr(s, "ai_response_queue"):
-        s.ai_response_queue = queue.Queue()
-
     if not ready_sent:
         yield f'id: 0\nevent: ready\ndata: {{"session_id": "{session_id}", "status": "ready"}}\n\n'
         ready_sent = True
@@ -704,7 +664,10 @@ async def sse_generator(request: Request, session_id: str):
 
         # AI 응답 확인
         try:
-            result = s.ai_response_queue.get(timeout=1.0)
+            # 이벤트 루프를 막지 않도록 기다리지 않고 꺼내고, 비어 있으면 아래에서 잠시 쉰다
+            if s.run is None:
+                raise queue.Empty
+            result = s.run.ai_response_queue.get_nowait()
 
             if result and isinstance(result, dict):
                 payload = {
@@ -773,7 +736,7 @@ async def list_sessions():
                 "session_id": s.session_id,
                 "updated_at": s.updated_at,
                 "speakers": convert_personas_to_english(s.speakers),
-                "pause_mode": s.pause_mode,
+                "pause_mode": bool(s.run and s.run.pause_mode),
             }
             for s in SESSIONS.values()
         ]
@@ -781,6 +744,18 @@ async def list_sessions():
 
 
 # ===== 뉴스 분석 엔드포인트 =====
+
+# 동시에 실행할 분석 수 (뉴스와 기업 분석 합계). 분석마다 임베딩 모델과 DB 연결을 함께 쓰고
+# LLM을 부르므로 기본은 하나씩 실행한다. 나머지는 이벤트 루프를 막지 않고 차례를 기다린다.
+ANALYSIS_SLOTS = asyncio.Semaphore(
+    max(1, int(os.getenv("ANALYSIS_MAX_CONCURRENCY", "1")))
+)
+
+
+async def run_analysis(function, *args):
+    """동기 LLM/DB 호출이므로 이벤트 루프 밖의 스레드에서 실행한다"""
+    async with ANALYSIS_SLOTS:
+        return await asyncio.to_thread(function, *args)
 
 
 class NewsAnalysisRequest(BaseModel):
@@ -826,7 +801,7 @@ async def analyze_news_endpoint(request: NewsAnalysisRequest):
     - 영향 미칠 기업 목록
     """
     try:
-        result = analyze_news(request.title, request.content)
+        result = await run_analysis(analyze_news, request.title, request.content)
         # persona_analyses의 키를 한글에서 영문으로 변환
         english_persona_analyses = {
             to_english_name(k): v for k, v in result["persona_analyses"].items()
@@ -849,7 +824,9 @@ async def analyze_company_endpoint(request: CompanyAnalysisRequest):
     - 페르소나별로 한마디씩 투자 의견 생성 (heuyeol, deoksu, jiyul, teo, minji)
     """
     try:
-        result = analyze_company(request.company_name, request.company_info or "")
+        result = await run_analysis(
+            analyze_company, request.company_name, request.company_info or ""
+        )
         return CompanyAnalysisResponse(
             company_name=result["company_name"],
             heuyeol=result.get("heuyeol", "heuyeol 분석 생성 실패"),

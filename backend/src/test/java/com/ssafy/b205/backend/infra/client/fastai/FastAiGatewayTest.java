@@ -31,7 +31,7 @@ class FastAiGatewayTest {
         WebClient client = WebClient.builder()
                 .baseUrl(server.url("/").toString())
                 .build();
-        gateway = new FastAiGateway(client);
+        gateway = new FastAiGateway(client, new FastAiProperties(server.url("/").toString(), 1000, 5000, 5000, 10_000));
     }
 
     @AfterEach

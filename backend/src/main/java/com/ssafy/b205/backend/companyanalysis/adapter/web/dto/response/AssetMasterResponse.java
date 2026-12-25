@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.companyanalysis.adapter.web.dto.response;
+package com.ssafy.b205.backend.companyanalysis.adapter.web.dto.response;
 
 import com.ssafy.b205.backend.companyanalysis.domain.model.AssetType;
 import io.swagger.v3.oas.annotations.media.Schema;

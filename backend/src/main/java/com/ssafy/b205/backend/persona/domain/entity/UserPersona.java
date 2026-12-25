@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.persona.domain.entity;
+package com.ssafy.b205.backend.persona.domain.entity;
 
 import jakarta.persistence.*;
 import lombok.AccessLevel;

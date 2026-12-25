@@ -1,4 +1,4 @@
-﻿package com.ssafy.b205.backend.user.domain.repository;
+package com.ssafy.b205.backend.user.domain.repository;
 
 import com.ssafy.b205.backend.user.domain.entity.ProviderType;
 import com.ssafy.b205.backend.user.domain.entity.UserOauthAccount;
